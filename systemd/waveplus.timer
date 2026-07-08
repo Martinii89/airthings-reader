@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Wave Plus reader every 10 minutes
+
+[Timer]
+# Sensor values (except radon) update every 5 minutes on the device itself,
+# so polling faster than that gains you nothing.
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

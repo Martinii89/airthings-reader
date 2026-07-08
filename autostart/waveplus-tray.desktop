@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Airthings Wave Plus Tray
+Comment=Show Airthings Wave Plus sensor readings in the system tray
+# Copy to ~/.config/autostart/ and edit the two paths and the MAC below.
+# Replace /home/USER with your home directory, and AA:BB:CC:DD:EE:FF with
+# your device's MAC (find it with `waveplus-reader --scan`).
+Exec=/home/martin/git/airthings-reader/.venv/bin/waveplus-tray --mac F4:60:77:75:7D:E2 --readings /home/martin/git/airthings-reader/readings.jsonl
+Icon=waveplus-tray
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Categories=Utility;

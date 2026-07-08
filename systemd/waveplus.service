@@ -1,0 +1,9 @@
+[Unit]
+Description=Read Airthings Wave Plus sensor data
+
+[Service]
+Type=oneshot
+# Replace AA:BB:CC:DD:EE:FF with your device's MAC address (find it with `waveplus-reader --scan`)
+ExecStart=%h/git/airthings-reader/.venv/bin/waveplus-reader --mac F4:60:77:75:7D:E2 --compact
+StandardOutput=append:%h/git/airthings-reader/readings.jsonl
+StandardError=append:%h/git/airthings-reader/errors.log
