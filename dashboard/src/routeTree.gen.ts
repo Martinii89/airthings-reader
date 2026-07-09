@@ -9,16 +9,10 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiReadingsIndexRouteImport } from './routes/api/readings/index'
 import { Route as ApiReadingsLatestRouteImport } from './routes/api/readings/latest'
 
-const AboutRoute = AboutRouteImport.update({
-  id: '/about',
-  path: '/about',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
@@ -37,47 +31,36 @@ const ApiReadingsLatestRoute = ApiReadingsLatestRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/api/readings/latest': typeof ApiReadingsLatestRoute
   '/api/readings/': typeof ApiReadingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/api/readings/latest': typeof ApiReadingsLatestRoute
   '/api/readings': typeof ApiReadingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/api/readings/latest': typeof ApiReadingsLatestRoute
   '/api/readings/': typeof ApiReadingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/about' | '/api/readings/latest' | '/api/readings/'
+  fullPaths: '/' | '/api/readings/latest' | '/api/readings/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/about' | '/api/readings/latest' | '/api/readings'
-  id: '__root__' | '/' | '/about' | '/api/readings/latest' | '/api/readings/'
+  to: '/' | '/api/readings/latest' | '/api/readings'
+  id: '__root__' | '/' | '/api/readings/latest' | '/api/readings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  AboutRoute: typeof AboutRoute
   ApiReadingsLatestRoute: typeof ApiReadingsLatestRoute
   ApiReadingsIndexRoute: typeof ApiReadingsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/about': {
-      id: '/about'
-      path: '/about'
-      fullPath: '/about'
-      preLoaderRoute: typeof AboutRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/': {
       id: '/'
       path: '/'
@@ -104,7 +87,6 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  AboutRoute: AboutRoute,
   ApiReadingsLatestRoute: ApiReadingsLatestRoute,
   ApiReadingsIndexRoute: ApiReadingsIndexRoute,
 }
