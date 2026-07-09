@@ -7,6 +7,7 @@ import {
 } from '#/lib/readings.functions'
 import type { ReadingPayload } from '#/lib/schemas'
 import { METRICS, formatValue, formatValuePlain, metricByKey } from '#/lib/metrics'
+import { classify, STATUS_COLOR, STATUS_LABEL } from '#/lib/thresholds'
 import TrendChart from '#/components/TrendChart'
 
 export const Route = createFileRoute('/')({
@@ -68,6 +69,7 @@ function Dashboard() {
   const meta = metricByKey(active)
   const points = toPoints(series, active)
   const lastValue = latest[active]
+  const currentStatus = classify(active, lastValue)
 
   return (
     <main className="page-wrap px-4 pb-8 pt-14">
@@ -91,6 +93,7 @@ function Dashboard() {
         {METRICS.map((m) => {
           const value = latest[m.key]
           const isActive = m.key === active
+          const status = classify(m.key, value)
           return (
             <button
               key={m.key}
@@ -106,9 +109,22 @@ function Dashboard() {
                   : undefined
               }
             >
-              <p className="island-kicker mb-1" style={{ color: m.color }}>
-                {m.label}
-              </p>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <p className="island-kicker m-0" style={{ color: m.color }}>
+                  {m.label}
+                </p>
+                {status && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                    style={{
+                      color: STATUS_COLOR[status],
+                      background: `${STATUS_COLOR[status]}22`,
+                    }}
+                  >
+                    {STATUS_LABEL[status]}
+                  </span>
+                )}
+              </div>
               <p className="m-0 text-2xl font-bold text-[var(--sea-ink)]">
                 {formatValue(value, m)}
               </p>
@@ -160,6 +176,17 @@ function Dashboard() {
               <span className="font-semibold text-[var(--sea-ink)]">
                 {formatValuePlain(lastValue, meta)} {meta.unit}
               </span>{' '}
+              {currentStatus && (
+                <span
+                  className="ml-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                  style={{
+                    color: STATUS_COLOR[currentStatus],
+                    background: `${STATUS_COLOR[currentStatus]}22`,
+                  }}
+                >
+                  {STATUS_LABEL[currentStatus]}
+                </span>
+              )}{' '}
               over the last {points.length} readings
             </p>
             <TrendChart

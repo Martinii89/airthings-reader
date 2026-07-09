@@ -40,6 +40,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from waveplus_reader import api
 from waveplus_reader.reader import read_once
+from waveplus_reader.thresholds import THRESHOLDS, worst_status
 
 
 POLL_INTERVAL_MS = 30_000
@@ -67,17 +68,8 @@ _METRIC_LABELS = (
 
 
 def classify_reading(d: dict) -> str:
-    """Return the worst of CO2 / radon status, or 'gray' if unknown."""
-    co2 = d.get("co2_ppm")
-    radon = d.get("radon_short_term_avg_bq_m3")
-    levels: list[str] = []
-    if co2 is not None:
-        levels.append("red" if co2 >= 1000 else "amber" if co2 >= 800 else "green")
-    if radon is not None:
-        levels.append("red" if radon >= 300 else "amber" if radon >= 100 else "green")
-    if not levels:
-        return "gray"
-    return max(levels, key=lambda lvl: _STATUS_RANK[lvl])
+    """Return the worst tray status across all configured metrics, or 'gray'."""
+    return worst_status(d)
 
 
 def make_icon(status: str, size: int = 64) -> QIcon:
@@ -213,13 +205,28 @@ class TrayApp(QObject):
         pressure = d.get("pressure_hpa")
         ts = d.get("timestamp")
 
+        classification = {
+            "temperature_c": THRESHOLDS["temperature_c"].classify(temp),
+            "humidity_pct": THRESHOLDS["humidity_pct"].classify(hum),
+            "co2_ppm": THRESHOLDS["co2_ppm"].classify(co2),
+            "voc_ppb": THRESHOLDS["voc_ppb"].classify(voc),
+            "radon_short_term_avg_bq_m3": THRESHOLDS["radon_short_term_avg_bq_m3"].classify(radon_st),
+            "radon_long_term_avg_bq_m3": THRESHOLDS["radon_long_term_avg_bq_m3"].classify(radon_lt),
+        }
+
+        def _with_label(field: str, value: str) -> str:
+            label = classification.get(field)
+            return f"{value} ({label})" if label else value
+
         values = (
-            _fmt(temp, "C", 1),
-            _fmt(hum, "%", 1),
-            _fmt(co2, "ppm"),
-            _fmt(voc, "ppb"),
-            f"{radon_st} Bq/m3" if radon_st is not None else "n/a",
-            f"{radon_lt} Bq/m3" if radon_lt is not None else "n/a",
+            _with_label("temperature_c", _fmt(temp, "C", 1)),
+            _with_label("humidity_pct", _fmt(hum, "%", 1)),
+            _with_label("co2_ppm", _fmt(co2, "ppm")),
+            _with_label("voc_ppb", _fmt(voc, "ppb")),
+            _with_label("radon_short_term_avg_bq_m3",
+                        f"{radon_st} Bq/m3" if radon_st is not None else "n/a"),
+            _with_label("radon_long_term_avg_bq_m3",
+                        f"{radon_lt} Bq/m3" if radon_lt is not None else "n/a"),
             _fmt(pressure, "hPa", 1),
             _fmt_time(ts),
         )
