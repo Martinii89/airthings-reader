@@ -9,7 +9,7 @@ Comment=Show Airthings Wave Plus sensor readings in the system tray
 # The tray polls the dashboard API for the latest reading and POSTs on-demand
 # refreshes back to it. The API URL and API key are read from .env via
 # --env-file below (set WAVEPLUS_API_URL and WAVEPLUS_API_KEY there).
-Exec=/home/USER/git/airthings-reader/.venv/bin/waveplus-tray --mac AA:BB:CC:DD:EE:FF --env-file /home/USER/git/airthings-reader/.env
+Exec=/home/martin/git/airthings-reader/.venv/bin/waveplus-tray --mac F4:60:77:75:7D:E2 --env-file /home/USER/git/airthings-reader/.env
 Icon=waveplus-tray
 Terminal=false
 X-GNOME-Autostart-enabled=true
