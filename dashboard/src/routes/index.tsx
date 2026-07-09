@@ -1,48 +1,18 @@
 import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { asc, desc } from 'drizzle-orm'
 
-import { getDb } from '#/db/client'
-import { readings } from '#/db/schema'
-import { rowToPayload, type ReadingPayload } from '#/lib/schemas'
+import {
+  getDashboardData,
+  type DashboardData,
+} from '#/lib/readings.functions'
+import type { ReadingPayload } from '#/lib/schemas'
 import { METRICS, formatValue, formatValuePlain, metricByKey } from '#/lib/metrics'
 import TrendChart from '#/components/TrendChart'
 
-const SERIES_LIMIT = 200
-
 export const Route = createFileRoute('/')({
-  loader: async (): Promise<DashboardData> => {
-    try {
-      const db = getDb()
-      const latestRows = await db
-        .select()
-        .from(readings)
-        .orderBy(desc(readings.ts))
-        .limit(1)
-      const seriesRows = await db
-        .select()
-        .from(readings)
-        .orderBy(asc(readings.ts))
-        .limit(SERIES_LIMIT)
-
-      return {
-        available: true,
-        latest: latestRows.length ? rowToPayload(latestRows[0]) : null,
-        series: seriesRows.map(rowToPayload),
-      }
-    } catch (e) {
-      console.error('failed to load readings:', e)
-      return { available: false, latest: null, series: [] }
-    }
-  },
+  loader: () => getDashboardData(),
   component: Dashboard,
 })
-
-interface DashboardData {
-  available: boolean
-  latest: ReadingPayload | null
-  series: ReadingPayload[]
-}
 
 function toPoints(series: ReadingPayload[], key: MetricMetaKey): { t: number; v: number }[] {
   const out: { t: number; v: number }[] = []
