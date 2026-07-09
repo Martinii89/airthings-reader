@@ -1,21 +1,26 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
+import { RefreshCw } from 'lucide-react'
 
-import {
-  getDashboardData,
-  type DashboardData,
-} from '#/lib/readings.functions'
+import { dashboardQueryOptions } from '#/lib/readings.functions'
 import type { ReadingPayload } from '#/lib/schemas'
 import { METRICS, formatValue, formatValuePlain, metricByKey } from '#/lib/metrics'
 import { classify, STATUS_COLOR, STATUS_LABEL } from '#/lib/thresholds'
 import TrendChart from '#/components/TrendChart'
 
 export const Route = createFileRoute('/')({
-  loader: () => getDashboardData(),
+  loader: ({ context }) => context.queryClient.ensureQueryData(dashboardQueryOptions()),
   component: Dashboard,
 })
 
-function toPoints(series: ReadingPayload[], key: MetricMetaKey): { t: number; v: number }[] {
+const DEFAULT_METRIC = 'co2_ppm' as const
+const STORAGE_KEY = 'dashboard:selectedMetric'
+
+function toPoints(
+  series: ReadingPayload[],
+  key: MetricMetaKey,
+): { t: number; v: number }[] {
   const out: { t: number; v: number }[] = []
   for (const row of series) {
     const v = row[key]
@@ -29,8 +34,34 @@ function toPoints(series: ReadingPayload[], key: MetricMetaKey): { t: number; v:
 type MetricMetaKey = (typeof METRICS)[number]['key']
 
 function Dashboard() {
-  const { available, latest, series } = Route.useLoaderData()
-  const [active, setActive] = useState<MetricMetaKey>('temperature_c')
+  const { data, isFetching, refetch } = useQuery(dashboardQueryOptions())
+
+  const available = data?.available ?? false
+  const latest = data?.latest ?? null
+  const series = data?.series ?? []
+
+  const [active, setActive] = useState<MetricMetaKey>(DEFAULT_METRIC)
+
+  // Restore the last selected measurement (after mount to avoid SSR mismatch).
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(STORAGE_KEY)
+      if (stored && METRICS.some((m) => m.key === stored)) {
+        setActive(stored as MetricMetaKey)
+      }
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [])
+
+  // Remember the selection for next visit.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, active)
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [active])
 
   if (!available) {
     return (
@@ -76,17 +107,34 @@ function Dashboard() {
       <section className="island-shell rise-in relative overflow-hidden rounded-[2rem] px-6 py-8 sm:px-10">
         <div className="pointer-events-none absolute -left-20 -top-24 h-56 w-56 rounded-full bg-[radial-gradient(circle,rgba(79,184,178,0.32),transparent_66%)]" />
         <div className="pointer-events-none absolute -bottom-20 -right-20 h-56 w-56 rounded-full bg-[radial-gradient(circle,rgba(47,106,74,0.18),transparent_66%)]" />
-        <p className="island-kicker mb-2">Latest reading</p>
-        <h1 className="display-title mb-2 text-3xl font-bold tracking-tight text-[var(--sea-ink)] sm:text-4xl">
-          Air quality right now
-        </h1>
-        <p className="m-0 text-sm text-[var(--sea-ink-soft)]">
-          Recorded{' '}
-          {new Date(latest.timestamp).toLocaleString(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          })}
-        </p>
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <p className="island-kicker mb-2">Latest reading</p>
+            <h1 className="display-title mb-2 text-3xl font-bold tracking-tight text-[var(--sea-ink)] sm:text-4xl">
+              Air quality right now
+            </h1>
+            <p className="m-0 text-sm text-[var(--sea-ink-soft)]">
+              Recorded{' '}
+              {new Date(latest.timestamp).toLocaleString(undefined, {
+                dateStyle: 'medium',
+                timeStyle: 'short',
+              })}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            aria-label="Refresh readings"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] px-3 py-1.5 text-xs font-semibold text-[var(--sea-ink-soft)] transition hover:border-[var(--sea)] hover:text-[var(--sea-ink)] disabled:opacity-60"
+          >
+            <RefreshCw
+              size={14}
+              className={isFetching ? 'animate-spin' : undefined}
+            />
+            Refresh
+          </button>
+        </div>
       </section>
 
       <section className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -1,4 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
+import { queryOptions } from '@tanstack/react-query'
 
 import { getLatestReading, getRecentSeries } from '#/db/readings.server'
 import type { ReadingPayload } from './schemas'
@@ -32,3 +33,14 @@ export const getLatestReadingServer = createServerFn({ method: 'GET' }).handler(
     return getLatestReading()
   },
 )
+
+// Shared query definition so the route loader and the component hit the same
+// cache entry. The loader calls `ensureQueryData` (so SSR populates the cache
+// and the SSR-query integration dehydrates it); the component reads it via
+// `useQuery`, which then handles window-focus refetch and the manual refresh.
+export function dashboardQueryOptions() {
+  return queryOptions({
+    queryKey: ['dashboard'],
+    queryFn: () => getDashboardData(),
+  })
+}
