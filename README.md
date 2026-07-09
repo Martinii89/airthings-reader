@@ -9,11 +9,11 @@ Linux, so this works well on Fedora and other Linux distros. It should also
 run on macOS and Windows since bleak is cross-platform, but this project is
 written and tested with a Linux target in mind.
 
-## Requirements
-
 - Python 3.9+
 - A Bluetooth adapter with BLE support
 - An Airthings Wave Plus
+- Postgres for persistent storage (a `docker compose up -d` POC config is
+  included; see "Database mode" below)
 
 On Fedora, make sure BlueZ is installed and running:
 
@@ -92,6 +92,42 @@ Full options:
 waveplus-reader --help
 ```
 
+## Database mode
+
+By default (no `$WAVEPLUS_DB_DSN`) the CLI just prints JSON to stdout —
+useful for piping into a file or debugging. When `$WAVEPLUS_DB_DSN` is set
+(a libpq conninfo string), each reading is also persisted to a `readings`
+table in Postgres. This is the recommended mode: the database is the
+source of truth, the tray reads from it, and trend views are available
+via the `readings_hourly` / `readings_daily` rollup views.
+
+### POC: Postgres in Docker
+
+```bash
+docker compose up -d          # starts Postgres 16, loads sql/01-schema.sql
+export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
+waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact   # persists + prints JSON
+```
+
+Query trends directly:
+
+```sql
+SELECT hour, round(temperature_c,1), round(co2_ppm), max(radon_sta) AS radon
+FROM readings_hourly ORDER BY hour DESC LIMIT 24;
+```
+
+### Migrating existing `readings.jsonl`
+
+If you have an existing `readings.jsonl` from the old jsonl-only mode, import
+it once before switching the timer to DB mode:
+
+```bash
+WAVEPLUS_DB_DSN="..." python3 migrate_jsonl_to_db.py readings.jsonl
+```
+
+The script is idempotent (`ON CONFLICT (ts) DO NOTHING`), so re-running it
+is safe.
+
 ## Running on a schedule
 
 The device refreshes most sensor values every 5 minutes and radon once an
@@ -111,6 +147,7 @@ cp systemd/waveplus.service systemd/waveplus.timer ~/.config/systemd/user/
 
 Edit `~/.config/systemd/user/waveplus.service` and:
 - replace `AA:BB:CC:DD:EE:FF` with your device's MAC address
+- set `WAVEPLUS_DB_DSN` to your Postgres conninfo
 - confirm the `.venv/bin/waveplus-reader` path matches where you installed this project
 
 Then enable it:
@@ -124,17 +161,18 @@ Check it's working:
 
 ```bash
 systemctl --user list-timers waveplus.timer
-tail -f ~/waveplus-reader/readings.jsonl
+journalctl --user -u waveplus.service -f    # shows compact JSON + any DB errors
 ```
 
 ## Tray app (optional)
 
-`waveplus-tray` is a system-tray viewer that watches the `readings.jsonl`
-written by the systemd timer and shows the latest reading in the panel
-tray: icon color reflects the worst of CO2/radon (green/amber/red), the
-context menu lists every value, and "Refresh now" does an on-demand BLE
-read. Polling still runs via the systemd timer above — the tray is just a
-viewer, so data collection survives the tray not running.
+`waveplus-tray` is a system-tray viewer that reads the latest row from the
+`readings` table in Postgres and shows it in the panel tray: icon color
+reflects the worst of CO2/radon (green/amber/red), the context menu lists
+every value, and "Refresh now" does an on-demand BLE read and inserts the
+result into the same table. Polling still runs via the systemd timer above
+— the tray is just a viewer, so data collection survives the tray not
+running.
 
 Install with the `tray` extra (adds PySide6):
 
@@ -142,20 +180,24 @@ Install with the `tray` extra (adds PySide6):
 uv pip install -e ".[tray]"
 ```
 
-Run it (pointing at the same log the timer writes):
+Run it (the DSN is read from `$WAVEPLUS_DB_DSN`):
 
 ```bash
-waveplus-tray --mac AA:BB:CC:DD:EE:FF --readings ~/waveplus-reader/readings.jsonl
+WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc" \
+    waveplus-tray --mac AA:BB:CC:DD:EE:FF
 ```
 
 The MAC is only used by "Refresh now"; if omitted it can also be set via
-the `WAVEPLUS_MAC` environment variable.
+the `WAVEPLUS_MAC` environment variable. `$WAVEPLUS_DB_DSN` is required —
+without it the tray refuses to start (it no longer falls back to a
+`readings.jsonl` file).
 
 ### Autostart on login
 
 Copy `autostart/waveplus-tray.desktop` to `~/.config/autostart/`, then
 edit the `Exec=` line: replace `/home/USER` with your home directory and
-`AA:BB:CC:DD:EE:FF` with your device's MAC.
+`AA:BB:CC:DD:EE:FF` with your device's MAC. Ensure `$WAVEPLUS_DB_DSN` is
+set in your session (e.g. via `~/.config/environment.d/airthings.conf`).
 
 ### GNOME note
 
@@ -180,14 +222,19 @@ reference script, and confirmed independently by several community projects.
 
 ```
 waveplus-reader/
+├── docker-compose.yml      # Postgres POC (docker compose up -d)
+├── migrate_jsonl_to_db.py  # one-shot: import old readings.jsonl into the DB
 ├── pyproject.toml          # build system (hatchling) + dependencies
 ├── README.md
 ├── .gitignore
+├── sql/
+│   └── 01-schema.sql       # reads table + hourly/daily rollup views
 ├── src/waveplus_reader/
 │   ├── __init__.py
-│   ├── reader.py            # BLE scanning + GATT read + struct decoding
-│   ├── cli.py                # argparse CLI, entry point
-│   └── tray.py              # (optional) PySide6 system-tray viewer
+│   ├── reader.py           # BLE scanning + GATT read + struct decoding
+│   ├── cli.py              # argparse CLI, entry point
+│   ├── store.py           # Postgres access (insert / fetch_latest), isolated
+│   └── tray.py             # (optional) PySide6 system-tray viewer
 ├── systemd/
 │   ├── waveplus.service
 │   └── waveplus.timer

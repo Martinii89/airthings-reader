@@ -1,0 +1,202 @@
+{
+  "id": "8c378651-f174-4a53-922f-bad310f700e7",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.readings": {
+      "name": "readings",
+      "schema": "",
+      "columns": {
+        "ts": {
+          "name": "ts",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "humidity_pct": {
+          "name": "humidity_pct",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_sta": {
+          "name": "radon_sta",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_lta": {
+          "name": "radon_lta",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "temperature_c": {
+          "name": "temperature_c",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pressure_hpa": {
+          "name": "pressure_hpa",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "co2_ppm": {
+          "name": "co2_ppm",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voc_ppb": {
+          "name": "voc_ppb",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "readings_pkey": {
+          "name": "readings_pkey",
+          "columns": [
+            "ts"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {
+    "public.readings_daily": {
+      "columns": {
+        "day": {
+          "name": "day",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "humidity_pct": {
+          "name": "humidity_pct",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "temperature_c": {
+          "name": "temperature_c",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pressure_hpa": {
+          "name": "pressure_hpa",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "co2_ppm": {
+          "name": "co2_ppm",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voc_ppb": {
+          "name": "voc_ppb",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_sta_day_max": {
+          "name": "radon_sta_day_max",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_lta_day_max": {
+          "name": "radon_lta_day_max",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "definition": "\n  SELECT\n    date_trunc('day', ts)             AS day,\n    avg(humidity_pct)::real           AS humidity_pct,\n    avg(temperature_c)::real          AS temperature_c,\n    avg(pressure_hpa)::real           AS pressure_hpa,\n    avg(co2_ppm)::real                AS co2_ppm,\n    avg(voc_ppb)::real                AS voc_ppb,\n    max(radon_sta)                    AS radon_sta_day_max,\n    max(radon_lta)                    AS radon_lta_day_max\n  FROM readings\n  GROUP BY 1\n",
+      "name": "readings_daily",
+      "schema": "public",
+      "isExisting": false,
+      "materialized": false
+    },
+    "public.readings_hourly": {
+      "columns": {
+        "hour": {
+          "name": "hour",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "humidity_pct": {
+          "name": "humidity_pct",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "temperature_c": {
+          "name": "temperature_c",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pressure_hpa": {
+          "name": "pressure_hpa",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "co2_ppm": {
+          "name": "co2_ppm",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voc_ppb": {
+          "name": "voc_ppb",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_sta_hour_max": {
+          "name": "radon_sta_hour_max",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "radon_lta_hour_max": {
+          "name": "radon_lta_hour_max",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "definition": "\n  SELECT\n    date_trunc('hour', ts)            AS hour,\n    avg(humidity_pct)::real           AS humidity_pct,\n    avg(temperature_c)::real          AS temperature_c,\n    avg(pressure_hpa)::real           AS pressure_hpa,\n    avg(co2_ppm)::real                AS co2_ppm,\n    avg(voc_ppb)::real                AS voc_ppb,\n    max(radon_sta)                    AS radon_sta_hour_max,\n    max(radon_lta)                    AS radon_lta_hour_max\n  FROM readings\n  GROUP BY 1\n",
+      "name": "readings_hourly",
+      "schema": "public",
+      "isExisting": false,
+      "materialized": false
+    }
+  },
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

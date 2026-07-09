@@ -18,24 +18,34 @@ user-facing overview; this file flags things that are easy to get wrong.
   - `waveplus-tray`   -> `waveplus_reader.tray:main`
 - Source lives under `src/waveplus_reader/` (hatchling packages=["src/waveplus_reader"]).
   Import as `waveplus_reader`, not `src.waveplus_reader`.
+- `psycopg[binary]` is a hard runtime dependency (CLI and tray both need it
+  for DB access). `migrate_jsonl_to_db.py` at the repo root is a one-shot
+  migration script (like `debug.py`, not part of the installed package) —
+  keep it out of import paths.
 
 ## Quick checks
 
 ```bash
+docker compose up -d                         # start Postgres POC (schema auto-loads from sql/)
+export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
 waveplus-reader --scan                       # find device MAC (BLE must be on, phone app must be closed)
-waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON
-waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact >> readings.jsonl
-waveplus-tray --mac AA:BB:CC:DD:EE:FF --readings readings.jsonl
+waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON, persisted to DB
+waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact  # same, compact JSON to stdout + DB persist
+WAVEPLUS_DB_DSN=... waveplus-tray --mac AA:BB:CC:DD:EE:FF   # tray reads from DB; no --readings needed
 ```
 
 ## Architecture gotchas
 
-- **Two separate runtime paths share one log file.** The systemd user timer
-  runs `waveplus-reader --compact` and appends to `readings.jsonl`; `waveplus-tray`
-  is *only a viewer* that watches that file via `QFileSystemWatcher` (+ a 30s
-  poll backstop). "Refresh now" in the tray does its own BLE read on a
-  background `QThread` and appends to the *same* file so the display source of
-  truth stays single. Don't add a second data store.
+- **Two separate runtime paths share one Postgres table.** The systemd user
+  timer runs `waveplus-reader` and inserts one row into the `readings` table;
+  `waveplus-tray` is *only a viewer* that polls the table on a 30s `QTimer`.
+  "Refresh now" in the tray does its own BLE read on a background `QThread`
+  and inserts into the *same* table so the display source of truth stays
+  single. Don't add a second data store (no going back to jsonl as a store;
+  jsonl is now at most a stdout tail/mirror). The DSN comes from
+  `$WAVEPLUS_DB_DSN` (libpq conninfo); without it the CLI silently falls back
+  to printing JSON to stdout (legacy jsonl mode) and the tray refuses to
+  start.
 - **`reader.py:discover_devices` currently contains leftover debug code** — it
   prints F4-prefix devices to stderr and opens throwaway `BleakClient`
   connections during a *scan*. This is not production-quality; if you touch
@@ -55,8 +65,10 @@ waveplus-tray --mac AA:BB:CC:DD:EE:FF --readings readings.jsonl
 
 These files ship with a **hardcoded MAC** (`F4:60:77:75:7D:E2`) and absolute
 paths to this user's home. They are templates, not runnable defaults:
-- `systemd/waveplus.service` — `ExecStart=...--mac AA:BB:...`, `StandardOutput=append:...readings.jsonl`
-- `autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ... --readings ...`
+- `systemd/waveplus.service` — `ExecStart=...--mac AA:BB:...`, `Environment=WAVEPLUS_DB_DSN=...`
+- `autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ...` (the
+  DSN is read from `$WAVEPLUS_DB_DSN` at login; `--readings` is a deprecated
+  no-op kept only so old autostart files don't crash)
 
 When changing behavior here, don't bake in a different MAC; leave the
 placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
@@ -74,8 +86,15 @@ placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
 
 ## Conventions
 
-- Keep code single-file per concern (`reader.py`, `cli.py`, `tray.py`); the
-  project deliberately avoids packaging frameworks beyond hatchling.
-- CLI output is JSON; `--compact` emits one line per reading for jsonl. Don't
-  add human-readable table output without preserving JSON mode.
+- Keep code single-file per concern (`reader.py`, `cli.py`, `tray.py`,
+  `store.py`); the project deliberately avoids packaging frameworks beyond
+  hatchling. DB access is isolated in `store.py` — don't import `psycopg`
+  directly from `reader.py`/`cli.py`/`tray.py`; go through `store`.
+- CLI output is JSON; `--compact` emits one line per reading for jsonl. The
+  CLI still prints JSON to stdout even in DB mode (useful for redirect to
+  `readings.jsonl` as a tail/mirror or for debugging), but the *source of
+  truth* is the `readings` table. Don't add human-readable table output
+  without preserving JSON mode.
 - `WAVEPLUS_MAC` env var is the fallback for `--mac` in the tray.
+  `WAVEPLUS_DB_DSN` env var is the connection string for Postgres (libpq
+  conninfo); the CLI uses it to persist and the tray requires it.

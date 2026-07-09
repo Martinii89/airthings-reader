@@ -1,0 +1,16 @@
+node_modules
+.git
+.gitignore
+.env
+.env.local
+.nitro
+.tanstack
+.output
+.wrangler
+__unconfig*
+todos.json
+.DS_Store
+dist
+.vscode
+cta.json
+.cta.json

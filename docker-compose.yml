@@ -1,0 +1,27 @@
+# Plain Postgres POC for the airthings reader.
+# Usage:
+#   docker compose up -d
+# The database schema is owned by the TanStack Start dashboard (Drizzle
+# migrations in dashboard/drizzle). It is applied automatically when the
+# dashboard starts (node dist/migrate.mjs). Point the reader at it with:
+#   export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
+services:
+  db:
+    image: postgres:18.4-alpine
+    container_name: airthings-pg-poc
+    environment:
+      POSTGRES_USER: poc
+      POSTGRES_PASSWORD: poc
+      POSTGRES_DB: airthings
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U poc -d airthings"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
