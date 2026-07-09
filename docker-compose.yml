@@ -30,7 +30,7 @@ services:
       dockerfile: Dockerfile
     container_name: airthings-dashboard-poc
     environment:
-      DATABASE_URL: "postgresql://poc:poc@db:5432/airthings"
+      DATABASE_URL: "${DATABASE_URL}"
       WAVEPLUS_API_KEY: dev-key-change-me
     ports:
       - "3000:3000"
