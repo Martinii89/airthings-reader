@@ -1,5 +1,4 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { json } from '@tanstack/react-start'
 
 import { getDb } from '#/db/client'
 import { readings } from '#/db/schema'
@@ -15,12 +14,12 @@ export const Route = createFileRoute('/api/readings/')({
         try {
           body = await request.json()
         } catch {
-          return json({ error: 'invalid json body' }, { status: 400 })
+          return Response.json({ error: 'invalid json body' }, { status: 400 })
         }
 
         const parsed = readingPayloadSchema.safeParse(body)
         if (!parsed.success) {
-          return json(
+          return Response.json(
             { error: 'invalid payload', issues: parsed.error.issues },
             { status: 400 },
           )
@@ -33,10 +32,10 @@ export const Route = createFileRoute('/api/readings/')({
             .onConflictDoNothing()
             .returning({ ts: readings.ts })
           const created = inserted.length > 0
-          return json({ inserted: created }, { status: created ? 201 : 200 })
+          return Response.json({ inserted: created }, { status: created ? 201 : 200 })
         } catch (e) {
           console.error('POST /api/readings failed:', e)
-          return json({ error: 'database error' }, { status: 500 })
+          return Response.json({ error: 'database error' }, { status: 500 })
         }
       },
     },

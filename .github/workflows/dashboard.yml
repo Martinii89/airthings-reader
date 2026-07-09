@@ -41,3 +41,53 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  deploy:
+    name: Update GitOps production tag
+    needs: build-and-push
+    if: ${{ always() && !failure() && !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: gitops-update-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      GITOPS_REPO: Martinii89/oci-gitops
+      GITOPS_VALUES_PATH: apps/airthings-reader-dashboard/values-production.yaml
+      GH_TOKEN: ${{ secrets.GITOPS_PAT }}
+
+    steps:
+      - name: Compute image tag
+        id: tag
+        run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Install yq
+        uses: mikefarah/yq@v4
+
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ env.GH_TOKEN }}
+          path: gitops
+
+      - name: Update image tag
+        working-directory: gitops
+        run: |
+          IMAGE_TAG="sha-${{ steps.tag.outputs.short_sha }}"
+          yq eval ".image.tag = \"${IMAGE_TAG}\"" -i "${GITOPS_VALUES_PATH}"
+
+      - name: Commit and push
+        working-directory: gitops
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet; then
+            git add "${GITOPS_VALUES_PATH}"
+            git commit -m "chore(airthings-reader-dashboard): update production image tag to sha-${{ steps.tag.outputs.short_sha }}"
+            git push
+          else
+            echo "No changes to commit"
+          fi
