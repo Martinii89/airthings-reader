@@ -4,7 +4,7 @@
 # Installs all deps, builds the TanStack Start server (Nitro node-server
 # preset -> .output/server/index.mjs) and the standalone migration script
 # (dist/migrate.mjs, bundled with esbuild).
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 RUN corepack enable
@@ -24,7 +24,7 @@ RUN pnpm build
 # ---- Runtime ---------------------------------------------------------------
 # Slim runtime: prod deps (for the migration script's externalized imports),
 # the built server, the migration script, and the SQL migration files.
-FROM node:22-alpine AS runtime
+FROM node:24-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
