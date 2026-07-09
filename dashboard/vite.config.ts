@@ -13,7 +13,7 @@ const config = defineConfig({
     devtools(),
     // node-server preset produces a standalone Node server at
     // .output/server/index.mjs, run via `pnpm start` or in the Docker image.
-    nitro({ config: { preset: 'node-server' } }),
+    nitro(),
     tailwindcss(),
     tanstackStart(),
     viteReact(),

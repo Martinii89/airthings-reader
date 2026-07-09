@@ -9,11 +9,12 @@ Linux, so this works well on Fedora and other Linux distros. It should also
 run on macOS and Windows since bleak is cross-platform, but this project is
 written and tested with a Linux target in mind.
 
-- Python 3.9+
+- Python 3.10+
 - A Bluetooth adapter with BLE support
 - An Airthings Wave Plus
-- Postgres for persistent storage (a `docker compose up -d` POC config is
-  included; see "Database mode" below)
+- The dashboard running (a `docker compose up -d` POC brings up Postgres + the
+  TanStack Start dashboard; the CLI/tray are HTTP clients of its API; see
+  "Dashboard / API mode" below).
 
 On Fedora, make sure BlueZ is installed and running:
 
@@ -79,11 +80,12 @@ Output:
 }
 ```
 
-Use `--compact` to print single-line JSON, which is convenient for appending
-to a `.jsonl` log file:
+Use `--compact` to print single-line JSON. The CLI still prints JSON to
+stdout even when forwarding to the API (useful for a tail/mirror), but the
+dashboard's `readings` table is the source of truth.
 
 ```bash
-waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact >> readings.jsonl
+waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact
 ```
 
 Full options:
@@ -92,41 +94,41 @@ Full options:
 waveplus-reader --help
 ```
 
-## Database mode
+## Dashboard / API mode
 
-By default (no `$WAVEPLUS_DB_DSN`) the CLI just prints JSON to stdout —
-useful for piping into a file or debugging. When `$WAVEPLUS_DB_DSN` is set
-(a libpq conninfo string), each reading is also persisted to a `readings`
-table in Postgres. This is the recommended mode: the database is the
-source of truth, the tray reads from it, and trend views are available
-via the `readings_hourly` / `readings_daily` rollup views.
+The TanStack Start dashboard (`dashboard/`) owns the database — its server
+functions/HTTP API are the only thing that talk to Postgres. The CLI reads
+the device over BLE, prints JSON to stdout, and POSTs each reading to the
+dashboard's API; the tray polls `GET /api/readings/latest` and "Refresh now"
+POSTs an on-demand reading back. There is no DB driver in the Python package.
 
-### POC: Postgres in Docker
+Configuration (the dashboard URL and an API key) is read from a `.env` file
+via `--env-file`, or from the real environment. Copy `.env.example` to
+`.env` at the repo root and fill in:
+
+```
+WAVEPLUS_API_URL=http://localhost:3000
+WAVEPLUS_API_KEY=<the same key set on the dashboard>
+```
+
+### POC: Postgres + dashboard in Docker
 
 ```bash
-docker compose up -d          # starts Postgres 16, loads sql/01-schema.sql
-export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
-waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact   # persists + prints JSON
+docker compose up -d          # starts Postgres + the TanStack Start dashboard
+# dashboard: http://localhost:3000  (WAVEPLUS_API_KEY=dev-key-change-me by default)
+waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact    # forwards + prints JSON
 ```
 
-Query trends directly:
+### Resiliency / buffer
 
-```sql
-SELECT hour, round(temperature_c,1), round(co2_ppm), max(radon_sta) AS radon
-FROM readings_hourly ORDER BY hour DESC LIMIT 24;
-```
-
-### Migrating existing `readings.jsonl`
-
-If you have an existing `readings.jsonl` from the old jsonl-only mode, import
-it once before switching the timer to DB mode:
+A POST that exhausts its retries is appended to `readings.jsonl` (a
+write-behind buffer, not a store) instead of being dropped. Drain it later
+through the same idempotent endpoint — `ON CONFLICT (ts) DO NOTHING` on the
+server makes duplicate re-POSTs a no-op, so replay is safe to run repeatedly:
 
 ```bash
-WAVEPLUS_DB_DSN="..." python3 migrate_jsonl_to_db.py readings.jsonl
+waveplus-reader --replay     # drains local readings.jsonl back to the API
 ```
-
-The script is idempotent (`ON CONFLICT (ts) DO NOTHING`), so re-running it
-is safe.
 
 ## Running on a schedule
 
@@ -147,7 +149,7 @@ cp systemd/waveplus.service systemd/waveplus.timer ~/.config/systemd/user/
 
 Edit `~/.config/systemd/user/waveplus.service` and:
 - replace `AA:BB:CC:DD:EE:FF` with your device's MAC address
-- set `WAVEPLUS_DB_DSN` to your Postgres conninfo
+- point `--env-file` at your `.env` (holding `WAVEPLUS_API_URL` + `WAVEPLUS_API_KEY`)
 - confirm the `.venv/bin/waveplus-reader` path matches where you installed this project
 
 Then enable it:
@@ -161,18 +163,17 @@ Check it's working:
 
 ```bash
 systemctl --user list-timers waveplus.timer
-journalctl --user -u waveplus.service -f    # shows compact JSON + any DB errors
+journalctl --user -u waveplus.service -f    # shows compact JSON + any API/buffer messages
 ```
 
 ## Tray app (optional)
 
-`waveplus-tray` is a system-tray viewer that reads the latest row from the
-`readings` table in Postgres and shows it in the panel tray: icon color
-reflects the worst of CO2/radon (green/amber/red), the context menu lists
-every value, and "Refresh now" does an on-demand BLE read and inserts the
-result into the same table. Polling still runs via the systemd timer above
-— the tray is just a viewer, so data collection survives the tray not
-running.
+`waveplus-tray` is a system-tray viewer that polls the dashboard API for the
+latest reading and shows it in the panel tray: icon color reflects the worst
+of CO2/radon (green/amber/red), the context menu lists every value, and
+"Refresh now" does an on-demand BLE read and POSTs the result to the same
+API. Polling still runs via the systemd timer above — the tray is just a
+viewer, so data collection survives the tray not running.
 
 Install with the `tray` extra (adds PySide6):
 
@@ -180,24 +181,22 @@ Install with the `tray` extra (adds PySide6):
 uv pip install -e ".[tray]"
 ```
 
-Run it (the DSN is read from `$WAVEPLUS_DB_DSN`):
+Run it (config is read from a `.env` file via `--env-file`):
 
 ```bash
-WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc" \
-    waveplus-tray --mac AA:BB:CC:DD:EE:FF
+waveplus-tray --mac AA:BB:CC:DD:EE:FF --env-file /path/to/.env
 ```
 
 The MAC is only used by "Refresh now"; if omitted it can also be set via
-the `WAVEPLUS_MAC` environment variable. `$WAVEPLUS_DB_DSN` is required —
-without it the tray refuses to start (it no longer falls back to a
-`readings.jsonl` file).
+the `WAVEPLUS_MAC` environment variable. `WAVEPLUS_API_URL` and
+`WAVEPLUS_API_KEY` are required — without them the tray refuses to start.
 
 ### Autostart on login
 
 Copy `autostart/waveplus-tray.desktop` to `~/.config/autostart/`, then
 edit the `Exec=` line: replace `/home/USER` with your home directory and
-`AA:BB:CC:DD:EE:FF` with your device's MAC. Ensure `$WAVEPLUS_DB_DSN` is
-set in your session (e.g. via `~/.config/environment.d/airthings.conf`).
+`AA:BB:CC:DD:EE:FF` with your device's MAC, and point `--env-file` at your
+`.env`.
 
 ### GNOME note
 
@@ -222,19 +221,25 @@ reference script, and confirmed independently by several community projects.
 
 ```
 waveplus-reader/
-├── docker-compose.yml      # Postgres POC (docker compose up -d)
-├── migrate_jsonl_to_db.py  # one-shot: import old readings.jsonl into the DB
+├── docker-compose.yml      # Postgres + dashboard POC (docker compose up -d)
 ├── pyproject.toml          # build system (hatchling) + dependencies
 ├── README.md
 ├── .gitignore
-├── sql/
-│   └── 01-schema.sql       # reads table + hourly/daily rollup views
+├── .env.example            # template for WAVEPLUS_API_URL + WAVEPLUS_API_KEY
+├── dashboard/             # TanStack Start dashboard (owns the DB via Drizzle)
+│   ├── drizzle/            # generated SQL migrations (source of truth: src/db/schema.ts)
+│   ├── Dockerfile
+│   ├── vite.config.ts      # Nitro node-server preset
+│   └── src/
+│       ├── db/             # schema.ts (Drizzle), client.ts, migrate.ts
+│       ├── lib/            # auth.ts (X-API-Key), schemas.ts (wire payload)
+│       └── routes/api/readings/   # POST /api/readings, GET /api/readings/latest
 ├── src/waveplus_reader/
 │   ├── __init__.py
 │   ├── reader.py           # BLE scanning + GATT read + struct decoding
 │   ├── cli.py              # argparse CLI, entry point
-│   ├── store.py           # Postgres access (insert / fetch_latest), isolated
-│   └── tray.py             # (optional) PySide6 system-tray viewer
+│   ├── api.py              # HTTP client for the dashboard API (POST / GET / replay)
+│   └── tray.py             # (optional) PySide6 system-tray viewer (polls the API)
 ├── systemd/
 │   ├── waveplus.service
 │   └── waveplus.timer

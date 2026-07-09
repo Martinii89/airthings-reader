@@ -1,16 +1,16 @@
 """
 System-tray viewer for Airthings Wave Plus readings.
 
-Polling is still owned by the systemd timer in ``systemd/`` (resilient to
-sleep, survives the tray not running), which appends one compact-JSON line
-per reading to a jsonl log file. This tray app watches that file and shows
-the latest reading in the panel tray:
+The dashboard API (TanStack Start) is the single owner of the database; this
+tray is a viewer that polls ``GET /api/readings/latest`` on a 30s QTimer:
 
   - tray icon color reflects the worst of CO2 / radon (green / amber / red)
   - the context menu lists every sensor value and the timestamp
-  - "Refresh now" does an on-demand BLE read on a background thread and
-    appends the result to the same log file, so the display source of
-    truth stays single.
+  - "Refresh now" does an on-demand BLE read on a background thread and POSTs
+    the result to the same API, so the display source of truth stays single.
+
+Connect via $WAVEPLUS_API_URL + $WAVEPLUS_API_KEY (loaded from a .env file, see
+--env-file). Without them the tray refuses to start.
 
 Requires PySide6 (install with: pip install -e ".[tray]").
 
@@ -23,15 +23,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import (
-    QFileSystemWatcher,
     QObject,
     Qt,
     QThread,
@@ -41,10 +38,10 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from waveplus_reader import api
 from waveplus_reader.reader import read_once
 
 
-DEFAULT_READINGS = Path("readings.jsonl")
 POLL_INTERVAL_MS = 30_000
 
 _STATUS_RANK = {"green": 0, "amber": 1, "red": 2}
@@ -95,25 +92,6 @@ def make_icon(status: str, size: int = 64) -> QIcon:
     return QIcon(pixmap)
 
 
-def read_last_line(path: Path) -> Optional[str]:
-    """Return the last non-empty line of ``path``, or None if empty/missing."""
-    if not path.exists():
-        return None
-    size = path.stat().st_size
-    if size == 0:
-        return None
-    with path.open("rb") as f:
-        # a reading is ~250 bytes; read up to 4 KiB from the end to be safe
-        f.seek(max(0, size - 4096), os.SEEK_SET)
-        data = f.read()
-    text = data.decode("utf-8", errors="replace").rstrip("\n")
-    if not text:
-        return None
-    if "\n" in text:
-        return text.rsplit("\n", 1)[1]
-    return text
-
-
 def _fmt(v, suffix: str, digits: int = 0) -> str:
     if v is None:
         return "n/a"
@@ -124,22 +102,25 @@ def _fmt_time(ts: Optional[str]) -> str:
     if not ts:
         return "n/a"
     try:
+        # The API returns a UTC 'YYYY-MM-DDTHH:MM:SSZ' string; fromisoformat
+        # handles it (Py3.11+ accepts the trailing 'Z'). Fall back to the raw
+        # string on any parse error so the tray still shows something.
         return datetime.fromisoformat(ts).astimezone().strftime("%Y-%m-%d %H:%M")
     except ValueError:
         return ts
 
 
 class RefreshWorker(QObject):
-    """Runs a single BLE read on a background thread."""
+    """Runs a single BLE read on a background thread, then POSTs to the API."""
 
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, mac: str, retries: int, readings_path: Path) -> None:
+    def __init__(self, mac: str, retries: int, cfg: api.ApiConfig) -> None:
         super().__init__()
         self._mac = mac
         self._retries = retries
-        self._readings_path = readings_path
+        self._cfg = cfg
 
     def run(self) -> None:
         try:
@@ -147,23 +128,20 @@ class RefreshWorker(QObject):
         except Exception as e:  # noqa: BLE001 — surface any failure to the tray
             self.failed.emit(str(e))
             return
-        data = reading.to_dict()
-        try:
-            with self._readings_path.open("a") as f:
-                f.write(json.dumps(data) + "\n")
-        except OSError as e:
-            # reading succeeded but we couldn't log it; still update the tray
-            self.failed.emit(f"read ok, but failed to append to {self._readings_path}: {e}")
-            self.finished_ok.emit(data)
-            return
-        self.finished_ok.emit(data)
+        delivered = api.post_reading(self._cfg, reading, retries=self._retries)
+        if not delivered:
+            # reading succeeded but the API is unreachable; post_reading already
+            # buffered it to readings.jsonl. Still update the tray from the
+            # in-memory reading so the user gets immediate feedback.
+            self.failed.emit("read ok, but could not reach the API (buffered)")
+        self.finished_ok.emit(reading.to_dict())
 
 
 class TrayApp(QObject):
-    def __init__(self, mac: Optional[str], readings_path: Path, retries: int) -> None:
+    def __init__(self, mac: Optional[str], cfg: api.ApiConfig, retries: int) -> None:
         super().__init__()
         self._mac = mac
-        self._readings_path = readings_path
+        self._cfg = cfg
         self._retries = retries
         self._last_status = "gray"
         self._refresh_thread: Optional[QThread] = None
@@ -193,12 +171,8 @@ class TrayApp(QObject):
 
         self._tray.setContextMenu(menu)
 
-        self._watcher = QFileSystemWatcher()
-        self._watcher.fileChanged.connect(self._refresh_from_file)
-        self._add_watch_if_present()
-
         self._poll = QTimer(self)
-        self._poll.timeout.connect(self._refresh_from_file)
+        self._poll.timeout.connect(self._refresh_from_api)
         self._poll.start(POLL_INTERVAL_MS)
 
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -208,31 +182,21 @@ class TrayApp(QObject):
                 file=sys.stderr,
             )
 
-        self._refresh_from_file()
+        self._refresh_from_api()
 
     def show(self) -> None:
         self._tray.show()
 
-    # --- file watching -------------------------------------------------
+    # --- API polling ---------------------------------------------------
 
-    def _add_watch_if_present(self) -> None:
-        if self._readings_path.exists():
-            try:
-                self._watcher.addPath(str(self._readings_path))
-            except Exception:
-                pass  # the 30s poll is the backstop
-
-    def _refresh_from_file(self) -> None:
-        # inotify can drop the watch after some editors rewrite the file
-        self._add_watch_if_present()
-        line = read_last_line(self._readings_path)
-        if not line:
-            return
+    def _refresh_from_api(self) -> None:
         try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
+            data = api.get_latest(self._cfg)
+        except Exception as e:  # noqa: BLE001 — never crash the tray on an API hiccup
+            print(f"API poll failed: {e}", file=sys.stderr)
             return
-        self._apply_reading(data)
+        if data is not None:
+            self._apply_reading(data)
 
     # --- display -------------------------------------------------------
 
@@ -299,7 +263,7 @@ class TrayApp(QObject):
         self._refresh_action.setText("Refreshing...")
 
         thread = QThread()
-        worker = RefreshWorker(self._mac, self._retries, self._readings_path)
+        worker = RefreshWorker(self._mac, self._retries, self._cfg)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished_ok.connect(self._on_refresh_ok)
@@ -320,7 +284,7 @@ class TrayApp(QObject):
         self._refresh_worker = None
 
     def _on_refresh_ok(self, data: dict) -> None:
-        # immediate update; the file watcher will confirm shortly
+        # immediate update; the next poll will confirm shortly
         self._apply_reading(data)
 
     def _on_refresh_failed(self, msg: str) -> None:
@@ -334,7 +298,8 @@ class TrayApp(QObject):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="waveplus-tray",
-        description="System-tray viewer for Airthings Wave Plus readings.",
+        description="System-tray viewer for Airthings Wave Plus readings "
+        "(polls the dashboard API).",
     )
     p.add_argument(
         "--mac",
@@ -342,10 +307,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Device MAC (for 'Refresh now'). Default: $WAVEPLUS_MAC.",
     )
     p.add_argument(
-        "--readings",
-        type=Path,
-        default=DEFAULT_READINGS,
-        help=f"Path to readings.jsonl (default: {DEFAULT_READINGS}).",
+        "--env-file",
+        default=None,
+        help=(
+            "Path to a .env file holding WAVEPLUS_API_URL and WAVEPLUS_API_KEY. "
+            "Default: python-dotenv looks for .env from the CWD upward. Pass "
+            "'' to skip file loading and use the real environment only."
+        ),
+    )
+    p.add_argument(
+        "--api-url",
+        default=None,
+        help="Override $WAVEPLUS_API_URL (default: env / .env).",
+    )
+    p.add_argument(
+        "--api-key",
+        default=None,
+        help="Override $WAVEPLUS_API_KEY (default: env / .env).",
     )
     p.add_argument(
         "--retries",
@@ -358,9 +336,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    api.load_env(args.env_file)
+    try:
+        cfg = api.ApiConfig.from_env(url=args.api_url, key=args.api_key)
+    except RuntimeError as e:
+        print(
+            f"Error: {e}. The tray reads its data from the dashboard API; set "
+            "WAVEPLUS_API_URL and WAVEPLUS_API_KEY (in a .env file via "
+            "--env-file, or in the real environment).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    tray = TrayApp(args.mac, args.readings, args.retries)
+    tray = TrayApp(args.mac, cfg, args.retries)
     tray.show()
     sys.exit(app.exec())
 

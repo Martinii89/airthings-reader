@@ -61,7 +61,7 @@ def decode_sensor_data(raw: bytes) -> SensorReading:
         return value if 0 <= value <= 16383 else None
 
     return SensorReading(
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         humidity_pct=fields[1] / 2.0,
         radon_short_term_avg_bq_m3=radon_or_na(fields[4]),
         radon_long_term_avg_bq_m3=radon_or_na(fields[5]),

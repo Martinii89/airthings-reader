@@ -18,41 +18,47 @@ user-facing overview; this file flags things that are easy to get wrong.
   - `waveplus-tray`   -> `waveplus_reader.tray:main`
 - Source lives under `src/waveplus_reader/` (hatchling packages=["src/waveplus_reader"]).
   Import as `waveplus_reader`, not `src.waveplus_reader`.
-- `psycopg[binary]` is a hard runtime dependency (CLI and tray both need it
-  for DB access). `migrate_jsonl_to_db.py` at the repo root is a one-shot
-  migration script (like `debug.py`, not part of the installed package) —
-  keep it out of import paths.
+- `python-dotenv` is a runtime dependency (CLI and tray read their API
+  endpoint + key from a `.env` file). There is **no** DB driver here anymore —
+  nothing in this package talks to Postgres directly. The dashboard
+  (`dashboard/`, TanStack Start + Drizzle) owns the database behind its HTTP
+  API; the CLI and tray are clients of it. `api.py` is the only module that
+  should issue HTTP requests to the API — `cli.py`/`tray.py` go through `api`.
 
 ## Quick checks
 
 ```bash
-docker compose up -d                         # start Postgres POC (schema auto-loads from sql/)
-export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
+docker compose up -d                         # start Postgres + dashboard (schema owned by Drizzle)
 waveplus-reader --scan                       # find device MAC (BLE must be on, phone app must be closed)
-waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON, persisted to DB
-waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact  # same, compact JSON to stdout + DB persist
-WAVEPLUS_DB_DSN=... waveplus-tray --mac AA:BB:CC:DD:EE:FF   # tray reads from DB; no --readings needed
+waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON + POSTed to the API
+waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact  # same, compact JSON stdout + API POST
+waveplus-reader --replay                     # drain the local readings.jsonl buffer back to the API
+waveplus-tray --mac AA:BB:CC:DD:EE:FF        # tray polls the API; set WAVEPLUS_API_URL/WAVEPLUS_API_KEY in .env
 ```
 
 ## Architecture gotchas
 
-- **Two separate runtime paths share one Postgres table.** The systemd user
-  timer runs `waveplus-reader` and inserts one row into the `readings` table;
-  `waveplus-tray` is *only a viewer* that polls the table on a 30s `QTimer`.
-  "Refresh now" in the tray does its own BLE read on a background `QThread`
-  and inserts into the *same* table so the display source of truth stays
-  single. Don't add a second data store (no going back to jsonl as a store;
-  jsonl is now at most a stdout tail/mirror). The DSN comes from
-  `$WAVEPLUS_DB_DSN` (libpq conninfo); without it the CLI silently falls back
-  to printing JSON to stdout (legacy jsonl mode) and the tray refuses to
-  start.
+- **One DB layer, in the dashboard.** The TanStack Start dashboard
+  (`dashboard/`) is the *only* thing that talks to Postgres, via Drizzle. The
+  systemd user timer runs `waveplus-reader`, which does a BLE read and POSTs
+  the reading to the API; `waveplus-tray` is *only a viewer* that polls
+  `GET /api/readings/latest` on a 30s `QTimer`. "Refresh now" in the tray does
+  its own BLE read on a background `QThread` and POSTs to the *same* endpoint,
+  so the display source of truth stays single. Don't add a second data store
+  and don't give the Python side a DB driver — go through `api.py`.
+- **Write-behind buffer, not a store.** A POST that exhausts its retries is
+  appended to `readings.jsonl` (a *buffer*, not the source of truth), and
+  `waveplus-reader --replay` drains that file back through the same idempotent
+  endpoint (`ON CONFLICT (ts) DO NOTHING`, so re-POSTing is a no-op). The CLI
+  still prints JSON to stdout as a tail/mirror, but jsonl is now only written
+  on POST failure. Without `WAVEPLUS_API_URL`/`WAVEPLUS_API_KEY` the CLI
+  refuses to persist (no legacy DB mode) and the tray refuses to start. Config
+  comes from a `.env` file via `--env-file`; either the dashboard is reachable
+  or the reading is buffered for replay.
 - **`reader.py:discover_devices` currently contains leftover debug code** — it
   prints F4-prefix devices to stderr and opens throwaway `BleakClient`
   connections during a *scan*. This is not production-quality; if you touch
   scanning, expect this and clean it up rather than assuming it's intentional.
-  `debug.py` at the repo root is a standalone manual inspection script (also
-  F4-MAC filtered), not part of the installed package — keep it out of import
-  paths.
 - **Sensor payload decoding** (`reader.py:decode_sensor_data`): unpacks a 20-byte
   little-endian struct from GATT char `b42e2a68-ade7-11e4-89d3-123b93f75cba`,
   asserts `version == 1`. Radon fields are `None` when outside `0..16383`
@@ -65,10 +71,10 @@ WAVEPLUS_DB_DSN=... waveplus-tray --mac AA:BB:CC:DD:EE:FF   # tray reads from DB
 
 These files ship with a **hardcoded MAC** (`F4:60:77:75:7D:E2`) and absolute
 paths to this user's home. They are templates, not runnable defaults:
-- `systemd/waveplus.service` — `ExecStart=...--mac AA:BB:...`, `Environment=WAVEPLUS_DB_DSN=...`
-- `autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ...` (the
-  DSN is read from `$WAVEPLUS_DB_DSN` at login; `--readings` is a deprecated
-  no-op kept only so old autostart files don't crash)
+- `systemd/waveplus.service` — `ExecStart=...--mac AA:BB:... --env-file .../.env`
+  (reads `WAVEPLUS_API_URL`/`WAVEPLUS_API_KEY` from `.env`)
+- `autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ...
+  --env-file .../.env` (same `.env`)
 
 When changing behavior here, don't bake in a different MAC; leave the
 placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
@@ -87,14 +93,15 @@ placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
 ## Conventions
 
 - Keep code single-file per concern (`reader.py`, `cli.py`, `tray.py`,
-  `store.py`); the project deliberately avoids packaging frameworks beyond
-  hatchling. DB access is isolated in `store.py` — don't import `psycopg`
-  directly from `reader.py`/`cli.py`/`tray.py`; go through `store`.
+  `api.py`); the project deliberately avoids packaging frameworks beyond
+  hatchling. HTTP access to the API is isolated in `api.py` — don't issue
+  HTTP requests from `reader.py`/`cli.py`/`tray.py`; go through `api`.
 - CLI output is JSON; `--compact` emits one line per reading for jsonl. The
-  CLI still prints JSON to stdout even in DB mode (useful for redirect to
+  CLI still prints JSON to stdout even when persisting (useful for redirect to
   `readings.jsonl` as a tail/mirror or for debugging), but the *source of
-  truth* is the `readings` table. Don't add human-readable table output
-  without preserving JSON mode.
+  truth* is the dashboard's `readings` table. Don't add human-readable table
+  output without preserving JSON mode.
 - `WAVEPLUS_MAC` env var is the fallback for `--mac` in the tray.
-  `WAVEPLUS_DB_DSN` env var is the connection string for Postgres (libpq
-  conninfo); the CLI uses it to persist and the tray requires it.
+  `WAVEPLUS_API_URL` / `WAVEPLUS_API_KEY` env vars (or a `.env` file via
+  `--env-file`) configure the API endpoint and auth; the CLI requires them to
+  persist and the tray requires them to start.

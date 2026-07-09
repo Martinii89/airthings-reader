@@ -3,8 +3,9 @@
 #   docker compose up -d
 # The database schema is owned by the TanStack Start dashboard (Drizzle
 # migrations in dashboard/drizzle). It is applied automatically when the
-# dashboard starts (node dist/migrate.mjs). Point the reader at it with:
-#   export WAVEPLUS_DB_DSN="host=localhost port=5432 dbname=airthings user=poc password=poc"
+# dashboard starts (node dist/migrate.mjs). The CLI/tray talk to the dashboard
+# API, not Postgres — point them at it via WAVEPLUS_API_URL + WAVEPLUS_API_KEY
+# in a .env file (see .env.example), e.g. http://localhost:3000 / dev-key-change-me.
 services:
   db:
     image: postgres:18.4-alpine

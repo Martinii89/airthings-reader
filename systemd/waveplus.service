@@ -3,7 +3,13 @@ Description=Read Airthings Wave Plus sensor data
 
 [Service]
 Type=oneshot
-# Replace AA:BB:CC:DD:EE:FF with your device's MAC address (find it with `waveplus-reader --scan`)
-ExecStart=%h/git/airthings-reader/.venv/bin/waveplus-reader --mac F4:60:77:75:7D:E2 --compact
-StandardOutput=append:%h/git/airthings-reader/readings.jsonl
+# Replace AA:BB:CC:DD:EE:FF with your device's MAC address (find it with
+# `waveplus-reader --scan`). The reading is forwarded to the dashboard API.
+ExecStart=%h/git/airthings-reader/.venv/bin/waveplus-reader --mac F4:60:77:75:7D:E2 --compact --env-file %h/git/airthings-reader/.env
+# WAVEPLUS_API_URL + WAVEPLUS_API_KEY live in .env (read by the reader). If you
+# prefer systemd-native loading, use EnvironmentFile=%h/git/airthings-reader/.env
+# instead of --env-file and drop the flag above.
+# stdout/stderr are captured for debugging / errors.log; the API is the source
+# of truth (a failed POST falls back to readings.jsonl for later --replay).
+StandardOutput=journal
 StandardError=append:%h/git/airthings-reader/errors.log

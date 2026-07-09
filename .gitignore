@@ -6,3 +6,5 @@ dist/
 build/
 readings.jsonl
 errors.log
+.env
+.env.local
