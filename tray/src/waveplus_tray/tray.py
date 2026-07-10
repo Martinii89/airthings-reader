@@ -2,17 +2,17 @@
 System-tray viewer for Airthings Wave Plus readings.
 
 The dashboard API (TanStack Start) is the single owner of the database; this
-tray is a viewer that polls ``GET /api/readings/latest`` on a 30s QTimer:
+tray is a pure viewer that polls ``GET /api/readings/latest`` on a 30s QTimer:
 
   - tray icon color reflects the worst of CO2 / radon (green / amber / red)
   - the context menu lists every sensor value and the timestamp
-  - "Refresh now" does an on-demand BLE read on a background thread and POSTs
-    the result to the same API, so the display source of truth stays single.
 
-Connect via $WAVEPLUS_API_URL + $WAVEPLUS_API_KEY (loaded from a .env file, see
---env-file). Without them the tray refuses to start.
+The tray never talks to the device itself — data collection is owned by the
+reader (a systemd timer runs it) — so the display survives the tray not
+running. Connect via $WAVEPLUS_API_URL + $WAVEPLUS_API_KEY (loaded from a .env
+file, see --env-file). Without them the tray refuses to start.
 
-Requires PySide6 (install with: pip install -e ".[tray]").
+Requires PySide6.
 
 Note for GNOME (Fedora Workstation default): the shell has no native tray.
 Install the "AppIndicator and KStatusNotifierItem Support" extension from
@@ -22,8 +22,6 @@ extensions.gnome.org, or run the KDE spin.
 from __future__ import annotations
 
 import argparse
-import asyncio
-import os
 import sys
 from datetime import datetime
 from typing import Optional
@@ -31,16 +29,13 @@ from typing import Optional
 from PySide6.QtCore import (
     QObject,
     Qt,
-    QThread,
     QTimer,
-    Signal,
 )
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from waveplus_reader import api
-from waveplus_reader.reader import read_once
-from waveplus_reader.thresholds import THRESHOLDS, worst_status
+from waveplus_common import api
+from waveplus_common.thresholds import THRESHOLDS, worst_status
 
 
 POLL_INTERVAL_MS = 30_000
@@ -102,42 +97,11 @@ def _fmt_time(ts: Optional[str]) -> str:
         return ts
 
 
-class RefreshWorker(QObject):
-    """Runs a single BLE read on a background thread, then POSTs to the API."""
-
-    finished_ok = Signal(dict)
-    failed = Signal(str)
-
-    def __init__(self, mac: str, retries: int, cfg: api.ApiConfig) -> None:
-        super().__init__()
-        self._mac = mac
-        self._retries = retries
-        self._cfg = cfg
-
-    def run(self) -> None:
-        try:
-            reading = asyncio.run(read_once(self._mac, retries=self._retries))
-        except Exception as e:  # noqa: BLE001 — surface any failure to the tray
-            self.failed.emit(str(e))
-            return
-        delivered = api.post_reading(self._cfg, reading, retries=self._retries)
-        if not delivered:
-            # reading succeeded but the API is unreachable; post_reading already
-            # buffered it to readings.jsonl. Still update the tray from the
-            # in-memory reading so the user gets immediate feedback.
-            self.failed.emit("read ok, but could not reach the API (buffered)")
-        self.finished_ok.emit(reading.to_dict())
-
-
 class TrayApp(QObject):
-    def __init__(self, mac: Optional[str], cfg: api.ApiConfig, retries: int) -> None:
+    def __init__(self, cfg: api.ApiConfig) -> None:
         super().__init__()
-        self._mac = mac
         self._cfg = cfg
-        self._retries = retries
         self._last_status = "gray"
-        self._refresh_thread: Optional[QThread] = None
-        self._refresh_worker: Optional[RefreshWorker] = None
 
         self._tray = QSystemTrayIcon()
         self._tray.setIcon(make_icon("gray"))
@@ -154,9 +118,6 @@ class TrayApp(QObject):
             act.setEnabled(False)
             self._metric_actions.append(act)
 
-        menu.addSeparator()
-        self._refresh_action = menu.addAction("Refresh now")
-        self._refresh_action.triggered.connect(self._on_refresh_now)
         menu.addSeparator()
         quit_action = menu.addAction("Quit")
         quit_action.triggered.connect(QApplication.quit)
@@ -253,65 +214,12 @@ class TrayApp(QObject):
             )
         self._last_status = status
 
-    # --- on-demand refresh --------------------------------------------
-
-    def _on_refresh_now(self) -> None:
-        if not self._mac:
-            self._tray.showMessage(
-                "Airthings Wave Plus",
-                "No MAC configured (pass --mac or set WAVEPLUS_MAC).",
-                QSystemTrayIcon.MessageIcon.Warning,
-            )
-            return
-        if self._refresh_thread is not None and self._refresh_thread.isRunning():
-            return  # already refreshing
-
-        self._refresh_action.setEnabled(False)
-        self._refresh_action.setText("Refreshing...")
-
-        thread = QThread()
-        worker = RefreshWorker(self._mac, self._retries, self._cfg)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.finished_ok.connect(self._on_refresh_ok)
-        worker.failed.connect(self._on_refresh_failed)
-        worker.finished_ok.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self._on_refresh_thread_finished)
-        self._refresh_thread = thread
-        self._refresh_worker = worker
-        thread.start()
-
-    def _on_refresh_thread_finished(self) -> None:
-        self._refresh_action.setEnabled(True)
-        self._refresh_action.setText("Refresh now")
-        self._refresh_thread = None
-        self._refresh_worker = None
-
-    def _on_refresh_ok(self, data: dict) -> None:
-        # immediate update; the next poll will confirm shortly
-        self._apply_reading(data)
-
-    def _on_refresh_failed(self, msg: str) -> None:
-        self._tray.showMessage(
-            "Airthings Wave Plus",
-            f"Refresh failed: {msg}",
-            QSystemTrayIcon.MessageIcon.Critical,
-        )
-
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="waveplus-tray",
         description="System-tray viewer for Airthings Wave Plus readings "
         "(polls the dashboard API).",
-    )
-    p.add_argument(
-        "--mac",
-        default=os.environ.get("WAVEPLUS_MAC"),
-        help="Device MAC (for 'Refresh now'). Default: $WAVEPLUS_MAC.",
     )
     p.add_argument(
         "--env-file",
@@ -332,12 +240,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override $WAVEPLUS_API_KEY (default: env / .env).",
     )
-    p.add_argument(
-        "--retries",
-        type=int,
-        default=3,
-        help="BLE connect retries for 'Refresh now' (default: 3).",
-    )
     return p
 
 
@@ -357,7 +259,7 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    tray = TrayApp(args.mac, cfg, args.retries)
+    tray = TrayApp(cfg)
     tray.show()
     sys.exit(app.exec())
 

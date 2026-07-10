@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import struct
 import sys
-from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -19,26 +18,13 @@ from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 
+from waveplus_common.models import SensorReading
+
 # GATT characteristic UUID that exposes the current sensor values
 CURRENT_VALUES_UUID = "b42e2a68-ade7-11e4-89d3-123b93f75cba"
 
 # Airthings Wave Plus advertises with this name prefix
 DEVICE_NAME_PREFIX = "Airthings Wave+"
-
-
-@dataclass
-class SensorReading:
-    timestamp: str
-    humidity_pct: float
-    radon_short_term_avg_bq_m3: Optional[int]
-    radon_long_term_avg_bq_m3: Optional[int]
-    temperature_c: float
-    pressure_hpa: float
-    co2_ppm: float
-    voc_ppb: float
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 class UnsupportedPayloadVersion(RuntimeError):

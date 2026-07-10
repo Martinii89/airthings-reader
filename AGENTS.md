@@ -10,20 +10,30 @@ user-facing overview; this file flags things that are easy to get wrong.
 - No test suite, lint, typecheck, or formatter is configured. There is nothing
   to run for verification beyond executing the CLI commands below. Do not
   invent `pytest`/`ruff` workflows.
-- Install (editable, src layout): `pip install -e .` (or `uv pip install -e .`).
-- Tray extra (adds PySide6): `pip install -e ".[tray]"` — needed before
-  `waveplus-tray` will import.
-- Two console scripts (defined in `pyproject.toml [project.scripts]`):
+- Three Python packages, each with its own `pyproject.toml` (hatchling, src
+  layout). Install all in the same virtualenv; `common` must go first since
+  both `reader` and `tray` depend on it:
+  - `common/`: `pip install -e common` (or `uv pip install -e common`) — provides
+    `waveplus-common` (shared `SensorReading` model, `api` client, `thresholds`;
+    no BLE / PySide6 dependency).
+  - `reader/`: `pip install -e reader` (or `uv pip install -e reader`) — provides
+    `waveplus-reader` (depends on `waveplus-common`).
+  - `tray/`: `pip install -e tray` (or `uv pip install -e tray`) — provides
+    `waveplus-tray` (depends on `waveplus-common`; PySide6 is a hard dependency).
+- Two console scripts (defined in each package's `pyproject.toml [project.scripts]`):
   - `waveplus-reader` -> `waveplus_reader.cli:main`
-  - `waveplus-tray`   -> `waveplus_reader.tray:main`
-- Source lives under `src/waveplus_reader/` (hatchling packages=["src/waveplus_reader"]).
-  Import as `waveplus_reader`, not `src.waveplus_reader`.
+  - `waveplus-tray`   -> `waveplus_tray.tray:main`
+- `common` source lives under `common/src/waveplus_common/`; reader source under
+  `reader/src/waveplus_reader/`; tray source under `tray/src/waveplus_tray/`.
+  Import as `waveplus_common`, `waveplus_reader`, `waveplus_tray` — never with a
+  `src.` prefix.
 - `python-dotenv` is a runtime dependency (CLI and tray read their API
   endpoint + key from a `.env` file). There is **no** DB driver here anymore —
   nothing in this package talks to Postgres directly. The dashboard
   (`dashboard/`, TanStack Start + Drizzle) owns the database behind its HTTP
-  API; the CLI and tray are clients of it. `api.py` is the only module that
-  should issue HTTP requests to the API — `cli.py`/`tray.py` go through `api`.
+  API; the CLI and tray are clients of it. `waveplus_common/api.py` is the only
+  module that should issue HTTP requests to the API — `cli.py`/`tray.py` go
+  through `api`.
 
 ## Quick checks
 
@@ -33,7 +43,7 @@ waveplus-reader --scan                       # find device MAC (BLE must be on, 
 waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON + POSTed to the API
 waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact  # same, compact JSON stdout + API POST
 waveplus-reader --replay                     # drain the local readings.jsonl buffer back to the API
-waveplus-tray --mac AA:BB:CC:DD:EE:FF        # tray polls the API; set WAVEPLUS_API_URL/WAVEPLUS_API_KEY in .env
+waveplus-tray                                 # tray polls the API; set WAVEPLUS_API_URL/WAVEPLUS_API_KEY in .env
 ```
 
 ## Architecture gotchas
@@ -42,10 +52,10 @@ waveplus-tray --mac AA:BB:CC:DD:EE:FF        # tray polls the API; set WAVEPLUS_
   (`dashboard/`) is the *only* thing that talks to Postgres, via Drizzle. The
   systemd user timer runs `waveplus-reader`, which does a BLE read and POSTs
   the reading to the API; `waveplus-tray` is *only a viewer* that polls
-  `GET /api/readings/latest` on a 30s `QTimer`. "Refresh now" in the tray does
-  its own BLE read on a background `QThread` and POSTs to the *same* endpoint,
-  so the display source of truth stays single. Don't add a second data store
-  and don't give the Python side a DB driver — go through `api.py`.
+  `GET /api/readings/latest` on a 30s `QTimer`. The tray never talks to the
+  device (no BLE, no `--mac`) — data collection is owned by the reader, so the
+  display survives the tray not running. Don't add a second data store and
+  don't give the Python side a DB driver — go through `waveplus_common/api.py`.
 - **Write-behind buffer, not a store.** A POST that exhausts its retries is
   appended to `readings.jsonl` (a *buffer*, not the source of truth), and
   `waveplus-reader --replay` drains that file back through the same idempotent
@@ -64,16 +74,16 @@ waveplus-tray --mac AA:BB:CC:DD:EE:FF        # tray polls the API; set WAVEPLUS_
   asserts `version == 1`. Radon fields are `None` when outside `0..16383`
   (the device's N/A marker) — preserve that, don't coerce to 0 or skip the row.
 - Device refresh cadence: non-radon sensors every 5 min, radon hourly. Polling
-  faster than ~10 min gains nothing; the timer in `systemd/waveplus.timer` is
+  faster than ~10 min gains nothing; the timer in `reader/systemd/waveplus.timer` is
   `OnCalendar=*:0/10` with `Persistent=true` (catches up after sleep).
 
 ## Per-installation files you must edit
 
 These files ship with a **hardcoded MAC** (`F4:60:77:75:7D:E2`) and absolute
 paths to this user's home. They are templates, not runnable defaults:
-- `systemd/waveplus.service` — `ExecStart=...--mac AA:BB:... --env-file .../.env`
+- `reader/systemd/waveplus.service` — `ExecStart=...--mac AA:BB:... --env-file .../.env`
   (reads `WAVEPLUS_API_URL`/`WAVEPLUS_API_KEY` from `.env`)
-- `autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ...
+- `tray/autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray --mac ...
   --env-file .../.env` (same `.env`)
 
 When changing behavior here, don't bake in a different MAC; leave the
@@ -93,15 +103,18 @@ placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
 ## Conventions
 
 - Keep code single-file per concern (`reader.py`, `cli.py`, `tray.py`,
-  `api.py`); the project deliberately avoids packaging frameworks beyond
-  hatchling. HTTP access to the API is isolated in `api.py` — don't issue
-  HTTP requests from `reader.py`/`cli.py`/`tray.py`; go through `api`.
+  `api.py`, `thresholds.py`, `models.py`); the project deliberately avoids
+  packaging frameworks beyond hatchling. The shared model, thresholds, and API
+  client live in the `waveplus-common` package so the tray (a pure viewer) can
+  import them without pulling in bleak. HTTP access to the API is isolated in
+  `waveplus_common/api.py` — don't issue HTTP requests from
+  `reader.py`/`cli.py`/`tray.py`; go through `api`. The tray lives in its own
+  package (`tray/src/waveplus_tray/`) and does *no* BLE — it only polls the API.
 - CLI output is JSON; `--compact` emits one line per reading for jsonl. The
   CLI still prints JSON to stdout even when persisting (useful for redirect to
   `readings.jsonl` as a tail/mirror or for debugging), but the *source of
   truth* is the dashboard's `readings` table. Don't add human-readable table
   output without preserving JSON mode.
-- `WAVEPLUS_MAC` env var is the fallback for `--mac` in the tray.
-  `WAVEPLUS_API_URL` / `WAVEPLUS_API_KEY` env vars (or a `.env` file via
+- `WAVEPLUS_API_URL` / `WAVEPLUS_API_KEY` env vars (or a `.env` file via
   `--env-file`) configure the API endpoint and auth; the CLI requires them to
   persist and the tray requires them to start.

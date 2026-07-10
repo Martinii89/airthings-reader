@@ -5,7 +5,7 @@
 # migrations in dashboard/drizzle). It is applied automatically when the
 # dashboard starts (node dist/migrate.mjs). The CLI/tray talk to the dashboard
 # API, not Postgres — point them at it via WAVEPLUS_API_URL + WAVEPLUS_API_KEY
-# in a .env file (see .env.example), e.g. http://localhost:3000 / dev-key-change-me.
+# in a .env file (see reader/.env.example), e.g. http://localhost:3000 / dev-key-change-me.
 services:
   db:
     image: postgres:18.4-alpine

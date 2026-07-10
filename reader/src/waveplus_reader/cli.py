@@ -25,7 +25,7 @@ import json
 import sys
 from pathlib import Path
 
-from waveplus_reader import api
+from waveplus_common import api
 from waveplus_reader.reader import discover_devices, read_once
 
 

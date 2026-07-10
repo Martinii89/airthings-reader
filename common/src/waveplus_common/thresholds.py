@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from waveplus_reader.reader import SensorReading
+from waveplus_common.models import SensorReading
 
 
 @dataclass(frozen=True)

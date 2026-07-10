@@ -6,22 +6,17 @@ build-backend = "hatchling.build"
 name = "waveplus-reader"
 version = "0.1.0"
 description = "Read sensor data from an Airthings Wave Plus over Bluetooth LE"
-readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Martin" }]
 dependencies = [
     "bleak>=3.0",
     "python-dotenv>=1.0",
+    "waveplus-common",
 ]
-
-[project.optional-dependencies]
-# System-tray viewer. Install with: pip install -e ".[tray]"
-tray = ["PySide6>=6.5"]
 
 [project.scripts]
 waveplus-reader = "waveplus_reader.cli:main"
-waveplus-tray = "waveplus_reader.tray:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/waveplus_reader"]

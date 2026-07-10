@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Airthings Wave Plus Tray
+Comment=Show Airthings Wave Plus sensor readings in the system tray
+# Copy to ~/.config/autostart/ and edit the path below.
+# Replace /home/USER with your home directory.
+#
+# The tray polls the dashboard API for the latest reading. The API URL and API
+# key are read from .env via --env-file below (set WAVEPLUS_API_URL and
+# WAVEPLUS_API_KEY there). It does not talk to the device itself — the reader
+# (systemd timer) owns data collection.
+Exec=/home/martin/git/airthings-reader/.venv/bin/waveplus-tray --env-file /home/martin/git/airthings-reader/.env
+Icon=waveplus-tray
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Categories=Utility;

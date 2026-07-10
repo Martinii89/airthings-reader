@@ -1,16 +1,16 @@
 """
 HTTP client for the Airthings dashboard API.
 
-This replaces the old local-Postgres ``store.py``: the dashboard (TanStack
-Start) now owns all database access behind its HTTP API, and the CLI/tray are
-plain clients of it. Nothing in this package talks to Postgres directly.
+The dashboard (TanStack Start) owns all database access behind its HTTP API;
+the reader and tray are plain clients of it. Nothing here talks to Postgres
+directly.
 
 Configuration is read from the environment, typically loaded from a ``.env``
 file (see ``load_env``) via python-dotenv:
 
   - ``WAVEPLUS_API_URL``  base URL of the dashboard, e.g.
-                          ``https://airthings.example.com`` (no trailing slash
-                          for paths to join cleanly).
+                           ``https://airthings.example.com`` (no trailing slash
+                           for paths to join cleanly).
   - ``WAVEPLUS_API_KEY``  the value sent as ``X-API-Key`` on every request.
 
 Resiliency for the writer (the systemd timer path): a POST that exhausts its
@@ -33,7 +33,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from waveplus_reader.reader import SensorReading
+from waveplus_common.models import SensorReading
 
 API_URL_ENV = "WAVEPLUS_API_URL"
 API_KEY_ENV = "WAVEPLUS_API_KEY"
