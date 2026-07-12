@@ -23,7 +23,7 @@ export async function getRecentSeries(
   const rows = await db
     .select()
     .from(readings)
-    .orderBy(asc(readings.ts))
+    .orderBy(desc(readings.ts))
     .limit(limit)
-  return rows.map(rowToPayload)
+  return rows.reverse().map(rowToPayload)
 }
