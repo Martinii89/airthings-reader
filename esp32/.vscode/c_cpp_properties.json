@@ -1,0 +1,23 @@
+{
+  "configurations": [
+    {
+      "name": "ESP-IDF",
+      "compilerPath": "/opt/esp/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/bin/xtensa-esp32-elf-gcc",
+      "compileCommands": "ble-scanner/build/compile_commands.json",
+      // "compileCommands": "${config:cmake.buildDirectory}/compile_commands.json",
+      // "configurationProvider": "ms-vscode.cmake-tools",
+      "intelliSenseMode": "gcc-x86",
+      "includePath": [
+        "/opt/esp/idf/components/**",
+        "${workspaceFolder}/**"
+      ],
+      "browse": {
+        "path": [
+          "${workspaceFolder}"
+        ],
+        "limitSymbolsToIncludedHeaders": true
+      }
+    }
+  ],
+  "version": 4
+}

@@ -1,0 +1,4 @@
+{
+    "idf.currentSetup": "/opt/esp/idf",
+    "cmake.sourceDirectory": "/workspaces/airthings-reader-add-devcontainer-7a26d34d/esp32/ble-scanner"
+}
