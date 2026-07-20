@@ -1,0 +1,89 @@
+# This file was generated using idf.py save-defconfig or menuconfig [D] key. It can be edited manually.
+# Espressif IoT Development Framework (ESP-IDF) 6.0.2 Project Minimal Configuration
+#
+# default:
+CONFIG_IDF_TARGET="esp32c6"
+
+#
+# Partition Table
+#
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# end of Partition Table
+
+#
+# WIFI Configuration
+#
+CONFIG_ESP_WIFI_SSID="***REMOVED***"
+CONFIG_ESP_WIFI_PASSWORD="***REMOVED***"
+# end of WIFI Configuration
+
+#
+# Compiler options
+#
+CONFIG_COMPILER_CXX_EXCEPTIONS=y
+CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE=1024
+# end of Compiler options
+
+#
+# Component config
+#
+
+#
+# Bluetooth
+#
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+
+#
+# NimBLE Options
+#
+
+#
+# Roles and Profiles
+#
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+# end of Roles and Profiles
+
+#
+# Security (SMP)
+#
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_NVS_PERSIST=n
+# end of Security (SMP)
+
+#
+# GAP
+#
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+# end of GAP
+# end of NimBLE Options
+# end of Bluetooth
+
+#
+# ESP PSRAM
+#
+
+#
+# ESP System Settings
+#
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# end of ESP System Settings
+
+#
+# Wi-Fi
+#
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+# end of Wi-Fi
+
+#
+# SPI Flash driver
+#
+
+#
+# Auto-detect flash chips
+#
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+# end of Auto-detect flash chips
+# end of SPI Flash driver
+# end of ESP PSRAM

@@ -12,12 +12,16 @@
 			},
 			"extensions": [
 				"espressif.esp-idf-extension",
-				"espressif.esp-idf-web",
 				"ms-vscode.cpptools",
-                "ms-vscode.cmake-tools",
-                "ms-vscode.hexeditor"
+				"ms-vscode.cmake-tools",
+				"ms-vscode.hexeditor",
+				"llvm-vs-code-extensions.vscode-clangd"
 			]
 		}
 	},
-	"runArgs": ["--privileged", "--network=host"]
+	"runArgs": [
+		"--privileged", 
+		"--network=host",
+		"--device=/dev/ttyACM0"
+	]
 }

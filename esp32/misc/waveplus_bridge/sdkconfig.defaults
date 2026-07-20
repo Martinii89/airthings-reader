@@ -1,0 +1,76 @@
+# This file was generated using idf.py save-defconfig or menuconfig [D] key. It can be edited manually.
+# Espressif IoT Development Framework (ESP-IDF) 6.0.2 Project Minimal Configuration
+#
+# default:
+CONFIG_IDF_TARGET="esp32c6"
+
+#
+# Serial flasher config
+#
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# end of Serial flasher config
+
+#
+# Partition Table
+#
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# end of Partition Table
+
+#
+# Compiler options
+#
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# end of Compiler options
+
+#
+# Component config
+#
+
+#
+# Bluetooth
+#
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+
+#
+# NimBLE Options
+#
+
+#
+# Roles and Profiles
+#
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+# end of Roles and Profiles
+
+#
+# Security (SMP)
+#
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+# end of Security (SMP)
+
+#
+# GAP
+#
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+# end of GAP
+# end of NimBLE Options
+# end of Bluetooth
+
+#
+# ESP PSRAM
+#
+
+#
+# ESP System Settings
+#
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# end of ESP System Settings
+
+#
+# Wi-Fi
+#
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+# end of Wi-Fi
+# end of ESP PSRAM

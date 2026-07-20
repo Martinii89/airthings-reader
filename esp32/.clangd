@@ -1,0 +1,10 @@
+CompileFlags:
+  Remove: [-f*, -m*]
+  CompilationDatabase: build
+
+Diagnostics:
+  Suppress:
+    - unused-includes
+
+Index:
+  Background: Build
