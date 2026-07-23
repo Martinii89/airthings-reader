@@ -80,6 +80,10 @@ void wifi::WifiManager::start() {
 void wifi::WifiManager::connect(std::string_view ssid,
                                 std::string_view password) {
 
+  // Drop any outcome latched by a previous connection attempt.
+  xEventGroupClearBits(connection_events_, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+  retry_count_ = 0;
+
   wifi_config_t wifi_cfg = {};
   utils::string_view_safe_copy(ssid, (char *)wifi_cfg.sta.ssid,
                                sizeof(wifi_cfg.sta.ssid));
@@ -92,13 +96,14 @@ void wifi::WifiManager::connect(std::string_view ssid,
 
   ESP_LOGI(TAG, "wifi_init_sta finished.");
 }
-void wifi::WifiManager::wait_until_connected() {
+bool wifi::WifiManager::wait_until_connected(int timeout_ms) {
   /* Waiting until either the connection is established (WIFI_CONNECTED_BIT) or
    * connection failed for the maximum number of re-tries (WIFI_FAIL_BIT). The
    * bits are set by event_handler() (see above) */
-  EventBits_t bits = xEventGroupWaitBits(connection_events_,
-                                         WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-                                         pdFALSE, pdFALSE, portMAX_DELAY);
+  EventBits_t bits =
+      xEventGroupWaitBits(connection_events_,
+                          WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE,
+                          pdMS_TO_TICKS(timeout_ms));
 
   wifi_config_t wifi_cfg = {};
   esp_wifi_get_config(WIFI_IF_STA, &wifi_cfg);
@@ -106,25 +111,31 @@ void wifi::WifiManager::wait_until_connected() {
    * can test which event actually happened. */
   if (bits & WIFI_CONNECTED_BIT) {
     ESP_LOGI(TAG, "connected to ap SSID:%s", wifi_cfg.sta.ssid);
-  } else if (bits & WIFI_FAIL_BIT) {
-    ESP_LOGI(TAG, "Failed to connect to SSID:%s", wifi_cfg.sta.ssid);
-  } else {
-    ESP_LOGE(TAG, "UNEXPECTED EVENT");
+    return true;
   }
+  if (bits & WIFI_FAIL_BIT) {
+    ESP_LOGW(TAG, "Failed to connect to SSID:%s", wifi_cfg.sta.ssid);
+  } else {
+    ESP_LOGW(TAG, "Timed out connecting to SSID:%s", wifi_cfg.sta.ssid);
+  }
+  return false;
 }
 void wifi::WifiManager::stop() {
   if (wifi_handler_) {
     esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                           wifi_handler_);
+    wifi_handler_ = nullptr;
   }
 
   if (ip_handler_) {
     esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                           ip_handler_);
+    ip_handler_ = nullptr;
   }
 
   if (netif_) {
     esp_netif_destroy_default_wifi(netif_);
+    netif_ = nullptr;
   }
 
   esp_wifi_scan_stop();
@@ -133,5 +144,6 @@ void wifi::WifiManager::stop() {
 
   if (connection_events_) {
     vEventGroupDelete(connection_events_);
+    connection_events_ = nullptr;
   }
 }

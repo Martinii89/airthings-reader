@@ -5,17 +5,55 @@
 CONFIG_IDF_TARGET="esp32c6"
 
 #
-# Partition Table
+# Partition Table (custom: 4 MB flash, single app, no OTA -- see partitions.csv)
 #
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
 # end of Partition Table
+
+#
+# Flash size (XIAO ESP32-C6 has 4 MB)
+#
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# end of Flash size
 
 #
 # WIFI Configuration
 #
-CONFIG_ESP_WIFI_SSID="***REMOVED***"
-CONFIG_ESP_WIFI_PASSWORD="***REMOVED***"
+# Placeholders only -- real credentials live in the gitignored
+# sdkconfig.defaults.local (pass -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;
+# sdkconfig.defaults.local") or in sdkconfig via menuconfig. Do not commit
+# them here.
+CONFIG_ESP_WIFI_SSID=""
+CONFIG_ESP_WIFI_PASSWORD=""
 # end of WIFI Configuration
+
+#
+# Wave Plus Bridge Configuration
+#
+# NOTE: placeholders only. Set the real values via `idf.py menuconfig`
+# (Wave Plus Bridge Configuration) or an untracked defaults file -- they
+# land in the gitignored sdkconfig. Do not commit a real API key here.
+CONFIG_WAVEPLUS_API_URL=""
+CONFIG_WAVEPLUS_API_KEY=""
+CONFIG_WAVEPLUS_DEVICE_MAC=""
+CONFIG_WAVEPLUS_POLL_INTERVAL_MINUTES=10
+CONFIG_WAVEPLUS_SNTP_SERVER="pool.ntp.org"
+# end of Wave Plus Bridge Configuration
+
+#
+# mbedTLS (certificate bundle for HTTPS POSTs to the dashboard)
+#
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# Cloudflare serves the GTS Root R4 cross-signed by the legacy GlobalSign
+# Root CA, which Mozilla removed from the NSS store (so it is not in the
+# default bundle). This option verifies the chain against GTS Root R4
+# (which IS in the bundle) instead of walking up to the removed root.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+# end of mbedTLS
 
 #
 # Compiler options

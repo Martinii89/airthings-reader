@@ -1,0 +1,6 @@
+# 4 MB flash, single app, no OTA: the app gets ~3.9 MB.
+# NVS stays at 24K (the reading buffer needs ~12K of it at full capacity).
+# Name,     Type, SubType,  Offset,   Size,
+nvs,        data, nvs,      0x9000,   24K,
+phy_init,   data, phy,      0xf000,   4K,
+factory,    app,  factory,  0x10000,  4032K,

@@ -1,154 +1,274 @@
 #include "application.hpp"
-#include "ble/ble_manager.hpp"
-#include "ble/uuid.hpp"
-#include "esp_err.h"
-#include "esp_log.h"
-#include "host/ble_uuid.h"
-#include "platform/system_init.hpp"
 
-#include "portmacro.h"
+#include "ble/uuid.hpp"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_sleep.h"
+#include "platform/system_init.hpp"
+#include "platform/time_sync.hpp"
 #include "sdkconfig.h"
-#include "wifi/wifi_manager.hpp"
-#include <vector>
+
+#include <cstring>
+
+namespace {
 
 constexpr auto TAG = "Application";
 
 constexpr uint16_t airthings_company_identifier = 0x0334;
 
-// GATT service that exposes the current value char
-constexpr auto current_values_service_uuid =
+// GATT service/characteristic exposing the current sensor values
+const auto current_values_service_uuid =
     ble::Uuid128("b42e1c08-ade7-11e4-89d3-123b93f75cba");
-
-// GATT characteristic UUID that exposes the current sensor values
-constexpr auto current_values_char_uuid =
+const auto current_values_char_uuid =
     ble::Uuid128("b42e2a68-ade7-11e4-89d3-123b93f75cba");
 
-const auto SENSOR_PAYLOAD_LEN = 20;
+constexpr int BLE_SCAN_TIMEOUT_MS = 15'000;
+constexpr int BLE_OP_TIMEOUT_MS = 10'000;
+constexpr int WIFI_CONNECT_TIMEOUT_MS = 20'000;
+constexpr int SNTP_SYNC_TIMEOUT_MS = 10'000;
 
-typedef struct {
-  uint8_t version;
-  uint8_t humidity_raw;
-  uint16_t radon_sta;
-  uint16_t radon_lta;
-  uint16_t temperature_raw;
-  uint16_t pressure_raw;
-  uint16_t co2;
-  uint16_t voc;
-  // decoded/derived fields
-  double humidity_pct;
-  double temperature_c;
-  double pressure_hpa;
-  bool radon_sta_valid;
-  bool radon_lta_valid;
-  int radon_sta_val;
-  int radon_lta_val;
-} sensor_reading;
+// Survives deep sleep (RTC memory). Observability only -- the deep-sleep
+// cycle itself is the retry mechanism, so there is no restart escalation.
+RTC_DATA_ATTR uint32_t s_consecutive_failures = 0;
 
-static uint16_t le16(const uint8_t *p) {
-  return (uint16_t)(p[0] | (p[1] << 8));
+void record_failure(const char *phase) {
+  s_consecutive_failures++;
+  ESP_LOGW(TAG, "%s failed (%lu consecutive cycle failure(s))", phase,
+           (unsigned long)s_consecutive_failures);
 }
 
-static int decode_sensor_data(const std::vector<uint8_t> &read_result,
-                              sensor_reading *out) {
-  if (read_result.size() < SENSOR_PAYLOAD_LEN) {
-    ESP_LOGW(TAG, "sensor data wrong size: expected: %i actuall: %i",
-             SENSOR_PAYLOAD_LEN, read_result.size());
+// Joins the configured base URL with the readings endpoint, mirroring
+// waveplus_common/api.py: WAVEPLUS_API_URL is a base URL (no trailing
+// slash) and the client appends the path.
+bool build_api_url(char *out, size_t out_len) {
+  const char *base = CONFIG_WAVEPLUS_API_URL;
+  size_t base_len = strlen(base);
+  while (base_len > 0 && base[base_len - 1] == '/') {
+    base_len--;
+  }
+  int n = snprintf(out, out_len, "%.*s/api/readings", (int)base_len, base);
+  return n > 0 && (size_t)n < out_len;
+}
+
+// Parses "AA:BB:CC:DD:EE:FF" into 6 bytes (canonical print order).
+bool parse_mac(const char *str, uint8_t out[6]) {
+  if (strlen(str) != 17) {
+    return false;
+  }
+  auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+      return c - 'A' + 10;
+    }
     return -1;
+  };
+  for (int i = 0; i < 6; i++) {
+    int hi = hex(str[i * 3]);
+    int lo = hex(str[i * 3 + 1]);
+    if (hi < 0 || lo < 0 || (i < 5 && str[i * 3 + 2] != ':')) {
+      return false;
+    }
+    out[i] = (uint8_t)(hi << 4 | lo);
+  }
+  return true;
+}
+
+} // namespace
+
+bool Application::read_sensor(sensor::Reading &out) {
+  ble_.init();
+  if (ble_.wait_for_sync() != 0) {
+    ESP_LOGW(TAG, "BLE host did not sync");
+    return false;
   }
 
-  const uint8_t *b = read_result.data();
+  uint8_t target_mac[6] = {};
+  const bool has_target_mac = parse_mac(CONFIG_WAVEPLUS_DEVICE_MAC, target_mac);
 
-  out->version = b[0];
-  if (out->version != 1) {
-    ESP_LOGW(TAG, "UnsupportedPayloadVersion");
-    return -2; // UnsupportedPayloadVersion
+  auto *device = ble_.find_device(
+      [&](const ble::Advertisement &adv) {
+        if (adv.company_identifier != airthings_company_identifier) {
+          return false;
+        }
+        // NimBLE stores the address air-order (LSB first); print it in the
+        // canonical form so it can be pinned via CONFIG_WAVEPLUS_DEVICE_MAC.
+        ESP_LOGI(TAG, "Airthings device seen: %02X:%02X:%02X:%02X:%02X:%02X",
+                 adv.address[5], adv.address[4], adv.address[3],
+                 adv.address[2], adv.address[1], adv.address[0]);
+        if (!has_target_mac) {
+          return true;
+        }
+        for (int i = 0; i < 6; i++) {
+          if (adv.address[i] != target_mac[5 - i]) {
+            return false;
+          }
+        }
+        return true;
+      },
+      pdMS_TO_TICKS(BLE_SCAN_TIMEOUT_MS));
+
+  if (!device) {
+    ESP_LOGW(TAG, "no matching device found");
+    return false;
+  }
+  if (device->connect(BLE_OP_TIMEOUT_MS) != ESP_OK) {
+    ESP_LOGW(TAG, "connect failed");
+    return false;
   }
 
-  out->humidity_raw = b[1];
-  // b[2], b[3] unused
-  out->radon_sta = le16(b + 4);
-  out->radon_lta = le16(b + 6);
-  out->temperature_raw = le16(b + 8);
-  out->pressure_raw = le16(b + 10);
-  out->co2 = le16(b + 12);
-  out->voc = le16(b + 14);
-  // b[16], b[18] unused
+  // From here on we hold a connection: every failure path must disconnect
+  // (best effort) before returning.
+  bool ok = false;
+  auto *service =
+      device->discover_service(current_values_service_uuid, BLE_OP_TIMEOUT_MS);
+  if (!service) {
+    ESP_LOGW(TAG, "current-values service not found");
+  } else {
+    auto *chr = device->discover_characteristic(
+        service, current_values_char_uuid, BLE_OP_TIMEOUT_MS);
+    if (!chr) {
+      ESP_LOGW(TAG, "current-values characteristic not found");
+    } else {
+      auto value = device->read_characteristic(chr, BLE_OP_TIMEOUT_MS);
+      if (!value.has_value()) {
+        ESP_LOGW(TAG, "characteristic read failed");
+      } else if (sensor::decode_sensor_data(value.value(), &out) != 0) {
+        ESP_LOGW(TAG, "payload decode failed");
+      } else {
+        ok = true;
+      }
+    }
+  }
 
-  out->humidity_pct = out->humidity_raw / 2.0;
-  out->temperature_c = out->temperature_raw / 100.0;
-  out->pressure_hpa = out->pressure_raw / 50.0;
-  out->co2 = out->co2; // already double via assignment
-  out->voc = out->voc;
+  esp_err_t err = device->disconnect(BLE_OP_TIMEOUT_MS);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "disconnect failed: %s", esp_err_to_name(err));
+  }
 
-  // radon_or_na: valid only if 0..16383
-  out->radon_sta_valid = (out->radon_sta <= 16383);
-  out->radon_lta_valid = (out->radon_lta <= 16383);
-  out->radon_sta_val = out->radon_sta_valid ? out->radon_sta : 0;
-  out->radon_lta_val = out->radon_lta_valid ? out->radon_lta : 0;
+  if (ok) {
+    char radon_sta[8];
+    char radon_lta[8];
+    if (out.radon_sta_valid) {
+      snprintf(radon_sta, sizeof(radon_sta), "%u", out.radon_sta);
+    } else {
+      snprintf(radon_sta, sizeof(radon_sta), "n/a");
+    }
+    if (out.radon_lta_valid) {
+      snprintf(radon_lta, sizeof(radon_lta), "%u", out.radon_lta);
+    } else {
+      snprintf(radon_lta, sizeof(radon_lta), "n/a");
+    }
+    ESP_LOGI(TAG,
+             "reading: temp=%.2fC hum=%.1f%% pressure=%.2fhPa co2=%uppm "
+             "voc=%uppb radon(st/lt)=%s/%s Bq/m3",
+             out.temperature_c, out.humidity_pct, out.pressure_hpa,
+             out.co2_ppm, out.voc_ppb, radon_sta, radon_lta);
+  }
+  return ok;
+}
 
-  return 0;
+void Application::drain_buffer(const char *api_url) {
+  char buf[platform::ReadingBuffer::kMaxJsonLen];
+  while (buffer_.count() > 0) {
+    if (!buffer_.peek_oldest(buf, sizeof(buf))) {
+      // Unreadable/corrupt entry: skip it so the ring can make progress.
+      buffer_.drop_oldest();
+      continue;
+    }
+    // One attempt each: connectivity is already proven by the current
+    // cycle's successful POST, and the original POST already spent its
+    // retry budget before the reading was buffered.
+    ESP_LOGI(TAG, "draining buffered reading: %s", buf);
+    if (!http_.post_json(api_url, CONFIG_WAVEPLUS_API_KEY, buf, 10'000, 1,
+                         0)) {
+      ESP_LOGW(TAG, "drain stopped, %u reading(s) remain", buffer_.count());
+      return;
+    }
+    buffer_.drop_oldest();
+    ESP_LOGI(TAG, "drained buffered reading, %u remain", buffer_.count());
+  }
+}
+
+void Application::sleep_until_next_cycle() {
+  ESP_LOGI(TAG, "sleeping for %d minute(s)",
+           CONFIG_WAVEPLUS_POLL_INTERVAL_MINUTES);
+  esp_deep_sleep((uint64_t)CONFIG_WAVEPLUS_POLL_INTERVAL_MINUTES * 60ULL *
+                 1'000'000ULL);
 }
 
 void Application::run() {
-
   ESP_LOGI(TAG, "Application starting");
   platform::initialize();
 
+  if (buffer_.init() != ESP_OK) {
+    // Non-fatal: the cycle still reads and uploads, just without
+    // write-behind on failure.
+    ESP_LOGW(TAG, "reading buffer unavailable");
+  }
+
+  sensor::Reading reading{};
+  if (!read_sensor(reading)) {
+    record_failure("BLE read");
+    sleep_until_next_cycle();
+    return; // unreachable unless deep sleep setup failed
+  }
+
+  // Timestamp as close to the read as possible: after the first successful
+  // SNTP sync the clock survives deep sleep, so this is normally exact. On
+  // the first boot the clock is not set yet and the timestamp is taken
+  // after the SNTP sync below instead.
+  char timestamp[24] = {};
+  bool have_timestamp = platform::format_utc_now(timestamp, sizeof(timestamp));
+
+  char json[platform::ReadingBuffer::kMaxJsonLen];
+  bool have_json = false;
+  bool posted = false;
+  char api_url[192];
+
   wifi_.start();
   wifi_.connect(CONFIG_ESP_WIFI_SSID, CONFIG_ESP_WIFI_PASSWORD);
-
-  ble_.init();
-  auto is_ready = ble_.wait_for_sync();
-  if (is_ready != 0) {
-    ESP_LOGW(TAG, "BLE not synced");
-    return;
-  }
-  auto *device = ble_.find_device(
-      [](const ble::Advertisement &adv) {
-        if (adv.company_identifier == airthings_company_identifier) {
-          return true;
-        }
-        return false;
-      },
-      pdMS_TO_TICKS(15000));
-
-  if (!device) {
-    ESP_LOGI(TAG, "Failed to find device");
-    return;
-  }
-  ESP_LOGI(TAG, "Found device");
-  ESP_ERROR_CHECK(device->connect(10'000));
-
-  auto *service = device->discover_service(current_values_service_uuid, 10'000);
-  if (!service) {
-    ESP_LOGW(TAG, "Failed to find service");
-    return;
+  if (!wifi_.wait_until_connected(WIFI_CONNECT_TIMEOUT_MS)) {
+    ESP_LOGW(TAG, "WiFi connect failed");
+  } else if (CONFIG_WAVEPLUS_API_URL[0] == '\0') {
+    ESP_LOGE(TAG, "CONFIG_WAVEPLUS_API_URL is empty -- set it via "
+                  "idf.py menuconfig (Wave Plus Bridge Configuration)");
+  } else if (!build_api_url(api_url, sizeof(api_url))) {
+    ESP_LOGE(TAG, "CONFIG_WAVEPLUS_API_URL too long");
+  } else {
+    if (!have_timestamp &&
+        platform::ensure_time_synced(SNTP_SYNC_TIMEOUT_MS)) {
+      have_timestamp = platform::format_utc_now(timestamp, sizeof(timestamp));
+    }
+    if (have_timestamp &&
+        sensor::reading_to_json(json, sizeof(json), reading, timestamp) > 0) {
+      have_json = true;
+      ESP_LOGI(TAG, "POST %s", json);
+      posted = http_.post_json(api_url, CONFIG_WAVEPLUS_API_KEY, json);
+      if (posted) {
+        drain_buffer(api_url);
+      }
+    } else if (!have_timestamp) {
+      ESP_LOGW(TAG, "no valid clock; cannot timestamp the reading");
+    }
   }
 
-  auto *chr = device->discover_characteristic(service, current_values_char_uuid,
-                                              10'000);
-  if (!chr) {
-    ESP_LOGW(TAG, "Failed to find chr");
-    return;
+  if (posted) {
+    s_consecutive_failures = 0;
+    ESP_LOGI(TAG, "cycle complete");
+  } else {
+    if (have_json) {
+      buffer_.store(json);
+    } else {
+      ESP_LOGW(TAG, "dropping reading (no timestamp to buffer it with)");
+    }
+    record_failure("upload");
   }
 
-  auto chr_value = device->read_characteristic(chr, 10'000);
-  if (!chr_value.has_value()) {
-    ESP_LOGW(TAG, "Failed to read chr value");
-    return;
-  }
-
-  sensor_reading r;
-  int decode_result = decode_sensor_data(chr_value.value(), &r);
-  if (decode_result != 0) {
-    ESP_LOGW(TAG, "Failed to decode sensor data");
-    return;
-  }
-
-  ESP_LOGI(TAG, "Co2 reading: %i", r.co2);
-
-  ESP_ERROR_CHECK(device->disconnect(10'000));
-  wifi_.wait_until_connected();
-
-  ESP_LOGI(TAG, "Application done");
+  wifi_.stop();
+  sleep_until_next_cycle();
 }

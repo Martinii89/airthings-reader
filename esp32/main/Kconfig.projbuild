@@ -1,3 +1,52 @@
+menu "Wave Plus Bridge Configuration"
+
+    config WAVEPLUS_API_URL
+        string "Dashboard API base URL"
+        default ""
+        help
+            Base URL of the dashboard that owns POST /api/readings, e.g.
+            "https://airthings.example.com" (no trailing slash). Both HTTP
+            and HTTPS are supported; HTTPS uses the mbedTLS cert bundle.
+            Leave empty only for bring-up; the firmware refuses to upload
+            without it (readings are buffered instead).
+
+    config WAVEPLUS_API_KEY
+        string "Dashboard API key"
+        default ""
+        help
+            Sent as the X-API-Key header on every POST. Must match the
+            dashboard's WAVEPLUS_API_KEY. Do not commit a real key into
+            sdkconfig.defaults; set it via menuconfig (lands in the
+            gitignored sdkconfig) or an untracked defaults file.
+
+    config WAVEPLUS_DEVICE_MAC
+        string "Wave Plus BLE MAC (optional)"
+        default ""
+        help
+            Public BLE address of the Airthings Wave Plus, e.g.
+            "F4:60:77:75:7D:E2". When empty, the firmware connects to the
+            first device advertising the Airthings company identifier and
+            logs its MAC so you can pin it here afterwards.
+
+    config WAVEPLUS_POLL_INTERVAL_MINUTES
+        int "Poll interval (minutes)"
+        default 10
+        range 1 1440
+        help
+            Deep-sleep interval between read/upload cycles. The device
+            refreshes non-radon sensors every 5 minutes and radon hourly,
+            so polling faster than ~10 minutes gains nothing.
+
+    config WAVEPLUS_SNTP_SERVER
+        string "SNTP server"
+        default "pool.ntp.org"
+        help
+            Used to set the clock for the reading timestamps (the API's
+            idempotency key). Only consulted when the clock is not already
+            valid (time survives deep sleep via the RTC).
+
+endmenu
+
 menu "WIFI Configuration"
 
     config ESP_WIFI_SSID

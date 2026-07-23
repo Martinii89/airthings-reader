@@ -63,16 +63,20 @@ ble::Device *ble::BleManager::find_device(
 
   start_scan();
 
-  xEventGroupWaitBits(ble_events_, DEVICE_FOUND, pdTRUE, pdFALSE, timeout);
+  auto bits = xEventGroupWaitBits(ble_events_, DEVICE_FOUND, pdTRUE, pdFALSE,
+                                  timeout);
 
   stop_scan();
   active_device_predicate_ = nullptr;
 
-  if (found_device_) {
+  if ((bits & DEVICE_FOUND) && found_device_) {
     auto &inserted = devices_.emplace_back(std::move(found_device_));
     return inserted.get();
   }
 
+  // Timed out (or woke without a match): make sure a stale match from a
+  // previous search can't leak into the next one.
+  found_device_.reset();
   return nullptr;
 }
 
@@ -139,7 +143,8 @@ int ble::BleManager::on_gap_discovery_cb(ble_gap_event *event, void *arg) {
   return static_cast<BleManager *>(arg)->on_gap_discovery(event);
 }
 
-ble::Advertisement::Advertisement(const ble_gap_disc_desc *disc) {
+ble::Advertisement::Advertisement(const ble_gap_disc_desc *disc)
+    : company_identifier(0) {
   memcpy(address, disc->addr.val, sizeof(address));
   ble_hs_adv_fields fields{};
   int rc = ble_hs_adv_parse_fields(&fields, disc->data, disc->length_data);

@@ -24,13 +24,17 @@ public:
   void stop();
 
   void connect(std::string_view ssid, std::string_view password);
-  void wait_until_connected();
+
+  // Blocks until connected (got IP) or the retry budget is exhausted or
+  // `timeout_ms` elapses. Returns true only when actually connected --
+  // callers must be able to bound every cycle, so this never waits forever.
+  bool wait_until_connected(int timeout_ms = 20'000);
 
 private:
-  EventGroupHandle_t connection_events_;
-  esp_netif_t *netif_;
-  esp_event_handler_instance_t wifi_handler_;
-  esp_event_handler_instance_t ip_handler_;
+  EventGroupHandle_t connection_events_{};
+  esp_netif_t *netif_{};
+  esp_event_handler_instance_t wifi_handler_{};
+  esp_event_handler_instance_t ip_handler_{};
 
   int retry_count_ = 0;
   bool started_ = false;
