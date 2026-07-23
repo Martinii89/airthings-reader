@@ -17,10 +17,43 @@
 constexpr auto BLE_CONNECT_TIMEOUT_MS = 10'000;
 constexpr auto TAG = "ble::Device";
 
+// Heap-allocated, per-submission context for GATT discovery/read calls.
+// Unlike the GAP callback (registered once for the life of a connection),
+// each of these is registered for exactly one NimBLE call, so it's safe to
+// give it its own allocation and free it from whichever callback
+// invocation turns out to be the terminal one. That means it can never
+// dangle (unlike a stack-local context tied to the synchronous wrapper's
+// call frame), and its `generation` field is frozen at submission time, so
+// staleness checks against `current_op_.generation` are meaningful even if
+// `current_op_` has since been reused for a different request.
+struct GattOpContext {
+  ble::Device *device;
+  uint32_t generation;
+  ble::GattService *service = nullptr;
+};
+
 ble::Device::Device(ble_addr_t addr, uint8_t own_addr_type)
     : host_addr_type_(own_addr_type), device_addr_(addr)
 // ,sync_handle_(xSemaphoreCreateBinary())
 {}
+
+esp_err_t ble::Device::run_operation(
+    Operation::Type type, int timeout_ms,
+    const std::function<esp_err_t(uint32_t generation)> &initiate) {
+  current_op_.start(type, ++next_generation_);
+
+  if (auto res = initiate(current_op_.generation); res != ESP_OK) {
+    ESP_LOGW(TAG, "Failed to start operation type=%i: %i", (int)type, res);
+    return res;
+  }
+
+  auto res = current_op_.wait_for_completion(timeout_ms);
+  if (res != ESP_OK) {
+    ESP_LOGW(TAG, "Operation type=%i timed out", (int)type);
+    return res;
+  }
+  return current_op_.result;
+}
 
 esp_err_t ble::Device::connect(int timeout_ms) {
 
@@ -30,23 +63,34 @@ esp_err_t ble::Device::connect(int timeout_ms) {
     return ESP_ERR_INVALID_STATE;
   }
 
-  Operation op{Operation::Type::Connect};
-  active_operation_ = &op;
+  auto res = run_operation(
+      Operation::Type::Connect, timeout_ms, [&](uint32_t /*generation*/) {
+        return ble_gap_connect(
+            host_addr_type_, &device_addr_, timeout_ms, nullptr,
+            [](ble_gap_event *event, void *arg) {
+              static_cast<ble::Device *>(arg)->on_gap_event(event);
+              return 0;
+            },
+            this);
+      });
 
-  ble_gap_connect(
-      host_addr_type_, &device_addr_, timeout_ms, nullptr,
-      [](ble_gap_event *event, void *arg) {
-        auto *self = static_cast<ble::Device *>(arg);
-        self->on_gap_event(event);
-        return 0;
-      },
-      this);
-
-  if (op.wait_for_completion(timeout_ms) != ESP_OK) {
-    ESP_LOGW(TAG, "Connection timeout");
+  if (res == ESP_ERR_TIMEOUT) {
+    // Our wait gave up, but the connect attempt is likely still live on
+    // the NimBLE host and will eventually call on_gap_event with a
+    // BLE_GAP_EVENT_CONNECT we're no longer waiting for. Cancel it and
+    // drain that event so it can't land on top of whatever operation we
+    // run next (current_op_.type would still read Connect at that
+    // point, so an unrelated late completion could otherwise be
+    // misread as belonging to a subsequent connect() call).
+    ble_gap_conn_cancel();
+    current_op_.wait_for_completion(500);
+    connection_status = ESP_ERR_TIMEOUT;
+    return connection_status;
   }
-  connection_status = op.result;
-  active_operation_ = nullptr;
+
+  // on_connect() already recorded the real outcome (from
+  // event->connect.status) into connection_status when the GAP event
+  // came in -- nothing to overwrite it with here.
   return connection_status;
 }
 
@@ -57,16 +101,12 @@ esp_err_t ble::Device::disconnect(int timeout_ms) {
     return ESP_ERR_INVALID_STATE;
   }
 
-  Operation op{Operation::Type::Disconnect};
-  active_operation_ = &op;
+  run_operation(Operation::Type::Disconnect, timeout_ms,
+                [&](uint32_t /*generation*/) {
+                  return ble_gap_terminate(*connection_handle,
+                                           BLE_ERR_REM_USER_CONN_TERM);
+                });
 
-  ble_gap_terminate(*connection_handle, BLE_ERR_REM_USER_CONN_TERM);
-
-  if (op.wait_for_completion(timeout_ms) != ESP_OK) {
-    ESP_LOGW(TAG, "Disconnect timeout");
-  }
-
-  active_operation_ = nullptr;
   return connection_handle.has_value() ? ESP_FAIL : ESP_OK;
 }
 
@@ -83,31 +123,28 @@ ble::Device::discover_service(const ble::Uuid128 &service_uuid,
   ble_uuid_to_str(service_uuid.get(), buf);
   ESP_LOGI(TAG, "discover_service: %s", buf);
 
-  Operation op{Operation::Type::DiscoverService};
-  active_operation_ = &op;
+  (void)run_operation(
+      Operation::Type::DiscoverService, timeout_ms, [&](uint32_t generation) {
+        auto *ctx = new GattOpContext{this, generation};
+        auto res = ble_gattc_disc_svc_by_uuid(
+            *connection_handle, service_uuid.get(),
+            [](uint16_t conn_handle, const ble_gatt_error *error,
+               const ble_gatt_svc *service, void *arg) {
+              auto *ctx = static_cast<GattOpContext *>(arg);
+              bool done = ctx->device->on_service_discovery(service, error,
+                                                            ctx->generation);
+              if (done) {
+                delete ctx;
+              }
+              return 0;
+            },
+            ctx);
+        if (res != ESP_OK) {
+          delete ctx;
+        }
+        return res;
+      });
 
-  auto res = ble_gattc_disc_svc_by_uuid(
-      *connection_handle, service_uuid.get(),
-      [](uint16_t conn_handle, const ble_gatt_error *error,
-         const ble_gatt_svc *service, void *arg) {
-        auto *self = static_cast<ble::Device *>(arg);
-        self->on_service_discovery(service, error);
-        return 0;
-      },
-      this);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "ble_gattc_disc_svc_by_uuid failed: %i", res);
-    return nullptr;
-  }
-
-  res = op.wait_for_completion(timeout_ms);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "discover_service: timeout");
-  }
-
-  active_operation_ = nullptr;
   for (auto &service : services_) {
     if (service_uuid == service.uuid) {
       return &service;
@@ -116,11 +153,6 @@ ble::Device::discover_service(const ble::Uuid128 &service_uuid,
 
   return nullptr;
 }
-
-struct CharDiscoveryContext {
-  ble::GattService *service;
-  ble::Device *device;
-};
 
 const ble::GattCharacteristic *
 ble::Device::discover_characteristic(ble::GattService *service,
@@ -134,37 +166,32 @@ ble::Device::discover_characteristic(ble::GattService *service,
   }
   char buf[BLE_UUID_STR_LEN];
   ble_uuid_to_str(characteristic_uuid.get(), buf);
-  ESP_LOGI(TAG, "discover_service: %s", buf);
+  ESP_LOGI(TAG, "discover_characteristic: %s", buf);
 
-  Operation op{Operation::Type::DiscoverCharacteristic};
-  active_operation_ = &op;
+  (void)run_operation(
+      Operation::Type::DiscoverCharacteristic, timeout_ms,
+      [&](uint32_t generation) {
+        auto *ctx = new GattOpContext{this, generation, service};
+        auto res = ble_gattc_disc_chrs_by_uuid(
+            *connection_handle, service->start_handle, service->end_handle,
+            characteristic_uuid.get(),
+            [](uint16_t conn_handle, const ble_gatt_error *error,
+               const ble_gatt_chr *chr, void *arg) {
+              auto *ctx = static_cast<GattOpContext *>(arg);
+              bool done = ctx->device->on_service_characteristic_discovery(
+                  ctx->service, chr, error, ctx->generation);
+              if (done) {
+                delete ctx;
+              }
+              return 0;
+            },
+            ctx);
+        if (res != ESP_OK) {
+          delete ctx;
+        }
+        return res;
+      });
 
-  auto ctx = CharDiscoveryContext{.service = service, .device = this};
-
-  auto res = ble_gattc_disc_chrs_by_uuid(
-      *connection_handle, service->start_handle, service->end_handle,
-      characteristic_uuid.get(),
-      [](uint16_t conn_handle, const ble_gatt_error *error,
-         const ble_gatt_chr *chr, void *arg) {
-        auto *ctx = static_cast<CharDiscoveryContext *>(arg);
-        ctx->device->on_service_characteristic_discovery(ctx->service, chr,
-                                                         error);
-        return 0;
-      },
-      &ctx);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "ble_gattc_disc_chrs_by_uuid failed: %i", res);
-    return nullptr;
-  }
-
-  res = op.wait_for_completion(timeout_ms);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "ble_gattc_disc_chrs_by_uuid: timeout");
-  }
-
-  active_operation_ = nullptr;
   for (const auto &characteristic : service->characteristics) {
     if (characteristic_uuid == characteristic.uuid) {
       return &characteristic;
@@ -174,11 +201,6 @@ ble::Device::discover_characteristic(ble::GattService *service,
   return nullptr;
 }
 
-struct ReadContext {
-  std::vector<uint8_t> data;
-  ble::Device *device;
-};
-
 std::optional<std::vector<uint8_t>>
 ble::Device::read_characteristic(const ble::GattCharacteristic *characteristic,
                                  int timeout_ms) {
@@ -186,7 +208,7 @@ ble::Device::read_characteristic(const ble::GattCharacteristic *characteristic,
   std::scoped_lock lock(operation_mutex_);
   if ((characteristic->properties & BLE_GATT_CHR_F_READ) == 0) {
     // Characteristic is not readable
-    ESP_LOGW(TAG, "Tried to read a unreasable char");
+    ESP_LOGW(TAG, "Tried to read an unreadable characteristic");
     return std::nullopt;
   }
 
@@ -195,39 +217,32 @@ ble::Device::read_characteristic(const ble::GattCharacteristic *characteristic,
     return std::nullopt;
   }
 
-  Operation op{Operation::Type::DiscoverCharacteristic};
-  active_operation_ = &op;
+  pending_read_ok_ = false;
+  pending_read_data_.clear();
 
-  ReadContext ctx{.data = {}, .device = this};
+  run_operation(Operation::Type::Read, timeout_ms, [&](uint32_t generation) {
+    auto *ctx = new GattOpContext{this, generation};
+    auto res = ble_gattc_read(
+        *connection_handle, characteristic->val_handle,
+        [](uint16_t conn_handle, const ble_gatt_error *error,
+           ble_gatt_attr *attr, void *arg) {
+          auto *ctx = static_cast<GattOpContext *>(arg);
+          ctx->device->on_characteristic_read(attr, error, ctx->generation);
+          delete ctx; // ble_gattc_read only ever calls back once
+          return 0;
+        },
+        ctx);
+    if (res != ESP_OK) {
+      delete ctx;
+    }
+    return res;
+  });
 
-  auto res = ble_gattc_read(
-      *connection_handle, characteristic->val_handle,
-      [](uint16_t conn_handle, const ble_gatt_error *error, ble_gatt_attr *attr,
-         void *arg) {
-        auto *ctx = static_cast<ReadContext *>(arg);
-        auto size = OS_MBUF_PKTLEN(attr->om);
-        ctx->data.resize(size);
-        ESP_LOGI(TAG, "read size: %i", size);
-        os_mbuf_copydata(attr->om, 0, ctx->data.size(), ctx->data.data());
-        ctx->device->active_operation_->setComplete();
-        return 0;
-      },
-      &ctx);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "ble_gattc_disc_chrs_by_uuid failed: %i", res);
+  if (!pending_read_ok_) {
     return std::nullopt;
   }
 
-  res = op.wait_for_completion(timeout_ms);
-
-  if (res != ESP_OK) {
-    ESP_LOGW(TAG, "read_characteristic: timeout");
-  }
-
-  active_operation_ = nullptr;
-
-  return std::move(ctx.data);
+  return std::move(pending_read_data_);
 }
 
 void ble::Device::add_service(const ble_gatt_svc *srv) {
@@ -244,16 +259,14 @@ void ble::Device::on_gap_event(ble_gap_event *event) {
   switch (event->type) {
   case BLE_GAP_EVENT_CONNECT:
     on_connect(event->connect.status, event->connect.conn_handle);
-    if (active_operation_ &&
-        active_operation_->type == Operation::Type::Connect) {
-      active_operation_->setComplete();
+    if (current_op_.type == Operation::Type::Connect) {
+      current_op_.setComplete();
     }
     break;
   case BLE_GAP_EVENT_DISCONNECT:
     on_disconnect(event->disconnect.reason, event->disconnect.conn);
-    if (active_operation_ &&
-        active_operation_->type == Operation::Type::Disconnect) {
-      active_operation_->setComplete();
+    if (current_op_.type == Operation::Type::Disconnect) {
+      current_op_.setComplete();
     }
     break;
   default:
@@ -281,16 +294,17 @@ void ble::Device::on_disconnect(int reason,
   connection_handle = std::nullopt;
 }
 
-void ble::Device::on_service_discovery(const ble_gatt_svc *service,
-                                       const ble_gatt_error *error) {
+bool ble::Device::on_service_discovery(const ble_gatt_svc *service,
+                                       const ble_gatt_error *error,
+                                       uint32_t generation) {
+  bool current = generation == current_op_.generation;
 
   if (error->status == BLE_HS_EDONE) {
     ESP_LOGI(TAG, "on_service_discovery: Done");
-    if (active_operation_ &&
-        active_operation_->type == Operation::Type::DiscoverService) {
-      active_operation_->setComplete();
+    if (current && current_op_.type == Operation::Type::DiscoverService) {
+      current_op_.setComplete();
     }
-    return;
+    return true; // terminal -- caller frees the context
   }
 
   if (error->status != 0 || service == nullptr) {
@@ -298,29 +312,36 @@ void ble::Device::on_service_discovery(const ble_gatt_svc *service,
              "Error or missing service in on_service_discovery: Error.status: "
              "%i, service-is-null: %s",
              error->status, service == nullptr ? "yes" : "no");
-    active_operation_->setComplete(ESP_FAIL);
-    return;
+    if (current && current_op_.type == Operation::Type::DiscoverService) {
+      current_op_.setComplete(ESP_FAIL);
+    }
+    return true; // terminal -- caller frees the context
   }
 
+  // Record the service even if this call has already timed out from the
+  // synchronous caller's point of view -- it's harmless bookkeeping
+  // (add_service() de-dupes) and means a subsequent retry benefits from
+  // it. Only the completion signal above needs to be gated on staleness.
   add_service(service);
 
   char buf[BLE_UUID_STR_LEN];
   ble_uuid_to_str((ble_uuid_t *)&service->uuid, buf);
   ESP_LOGI(TAG, "Discovered service: %s", buf);
-  // ESP_LOGI(TAG, "service: %s", buf);
-  // print_uuid((ble_uuid_t *)&service->uuid);
+  return false; // more events expected
 }
 
-void ble::Device::on_service_characteristic_discovery(
+bool ble::Device::on_service_characteristic_discovery(
     ble::GattService *service, const ble_gatt_chr *chr,
-    const ble_gatt_error *error) {
+    const ble_gatt_error *error, uint32_t generation) {
+  bool current = generation == current_op_.generation;
+
   if (error->status == BLE_HS_EDONE) {
     ESP_LOGI(TAG, "on_service_characteristic_discovery: Done");
-    if (active_operation_ &&
-        active_operation_->type == Operation::Type::DiscoverCharacteristic) {
-      active_operation_->setComplete();
+    if (current &&
+        current_op_.type == Operation::Type::DiscoverCharacteristic) {
+      current_op_.setComplete();
     }
-    return;
+    return true;
   }
 
   if (error->status != 0 || chr == nullptr) {
@@ -329,24 +350,70 @@ void ble::Device::on_service_characteristic_discovery(
              "Error.status: "
              "%i, chr-is-null: %s",
              error->status, chr == nullptr ? "yes" : "no");
-    active_operation_->setComplete(ESP_FAIL);
-    return;
+    if (current &&
+        current_op_.type == Operation::Type::DiscoverCharacteristic) {
+      current_op_.setComplete(ESP_FAIL);
+    }
+    return true;
   }
 
   for (auto &srv_char : service->characteristics) {
     if (ble_uuid_cmp(&srv_char.uuid.u, &chr->uuid.u) == 0) {
-      return;
+      return false;
     }
   }
   service->characteristics.emplace_back(GattCharacteristic{chr});
+  return false;
+}
+
+void ble::Device::on_characteristic_read(ble_gatt_attr *attr,
+                                         const ble_gatt_error *error,
+                                         uint32_t generation) {
+  bool current = generation == current_op_.generation &&
+                 current_op_.type == Operation::Type::Read;
+
+  if (error->status != 0 || attr == nullptr) {
+    ESP_LOGW(TAG, "Error reading characteristic: status: %i", error->status);
+    if (current) {
+      current_op_.setComplete(ESP_FAIL);
+    }
+    return;
+  }
+
+  if (!current) {
+    // We've already given up waiting on this read; the shared read
+    // buffer may belong to a different in-flight call by now, so don't
+    // touch it.
+    ESP_LOGD(TAG, "Ignoring stale characteristic read completion");
+    return;
+  }
+
+  auto size = OS_MBUF_PKTLEN(attr->om);
+  pending_read_data_.resize(size);
+  ESP_LOGI(TAG, "read size: %i", size);
+  os_mbuf_copydata(attr->om, 0, pending_read_data_.size(),
+                   pending_read_data_.data());
+
+  pending_read_ok_ = true;
+  current_op_.setComplete(ESP_OK);
 }
 
 // Operation
 
-ble::Device::Operation::Operation(Operation::Type type)
-    : type(type), completion(xSemaphoreCreateBinary()) {}
+ble::Device::Operation::Operation() : completion(xSemaphoreCreateBinary()) {}
 
 ble::Device::Operation::~Operation() { vSemaphoreDelete(completion); }
+
+void ble::Device::Operation::start(Type type, uint32_t generation) {
+  this->type = type;
+  this->generation = generation;
+  this->result = ESP_FAIL;
+  // Defensively drop any leftover "give" from a completion that arrived
+  // after we'd already stopped waiting on the previous use of this
+  // Operation -- otherwise the next wait_for_completion() could return
+  // immediately on a signal meant for a different request.
+  xSemaphoreTake(completion, 0);
+}
 
 esp_err_t ble::Device::Operation::wait_for_completion(int timeout_ms) {
   if (xSemaphoreTake(completion, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {

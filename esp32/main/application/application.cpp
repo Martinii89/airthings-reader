@@ -94,8 +94,8 @@ void Application::run() {
   ESP_LOGI(TAG, "Application starting");
   platform::initialize();
 
-  // wifi_.start();
-  // wifi_.connect(CONFIG_ESP_WIFI_SSID, CONFIG_ESP_WIFI_PASSWORD);
+  wifi_.start();
+  wifi_.connect(CONFIG_ESP_WIFI_SSID, CONFIG_ESP_WIFI_PASSWORD);
 
   ble_.init();
   auto is_ready = ble_.wait_for_sync();
@@ -148,7 +148,7 @@ void Application::run() {
   ESP_LOGI(TAG, "Co2 reading: %i", r.co2);
 
   ESP_ERROR_CHECK(device->disconnect(10'000));
-  // wifi_.wait_until_connected();
+  wifi_.wait_until_connected();
 
   ESP_LOGI(TAG, "Application done");
 }
