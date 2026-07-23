@@ -37,5 +37,28 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  # ESP-IDF v6 firmware dev container. Opened via esp32/.devcontainer.
+  # Shares the compose network so it can reach the dashboard API (dashboard:3000)
+  # and the database for testing the API integration.
+  firmware:
+    build:
+      context: ./esp32
+      dockerfile: .devcontainer/Dockerfile
+    privileged: true
+    environment:
+      WAVEPLUS_API_URL: "http://dashboard:3000"
+      WAVEPLUS_API_KEY: dev-key-change-me
+    volumes:
+      - ./esp32:/workspace
+    working_dir: /workspace
+    command: sleep infinity
+    depends_on:
+      - dashboard
+
+    # Uncomment when flashing a physical device:
+    # devices:
+    #   - /dev/ttyACM0:/dev/ttyACM0
+
 volumes:
   pgdata:

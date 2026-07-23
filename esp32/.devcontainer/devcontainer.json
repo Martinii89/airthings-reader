@@ -1,0 +1,28 @@
+{
+	"name": "ESP-IDF",
+	"build": {
+		"dockerfile": "Dockerfile"
+	},
+	"mounts": ["type=bind,source=/run/dbus,target=/run/dbus,readonly"],
+	"customizations": {
+		"vscode": {
+			"settings": {
+				"terminal.integrated.defaultProfile.linux": "bash",
+				"idf.gitPath": "/usr/bin/git"
+			},
+			"extensions": [
+				"espressif.esp-idf-extension",
+				"ms-vscode.cpptools",
+				"ms-vscode.cmake-tools",
+				"ms-vscode.hexeditor",
+				"llvm-vs-code-extensions.vscode-clangd",
+				"tdennis4496.cmantic"
+			]
+		}
+	},
+	"runArgs": [
+		"--privileged", 
+		"--network=host",
+		"--device=/dev/ttyACM0"
+	]
+}
