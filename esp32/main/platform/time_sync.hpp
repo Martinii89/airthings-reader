@@ -5,8 +5,9 @@
 namespace platform {
 
 // True when the system clock looks sane (>= 2026-01-01 UTC). System time is
-// kept across deep sleep via the RTC, so after one successful SNTP sync
-// this stays true for subsequent cycles.
+// kept across deep sleep via the RTC, but the internal RC oscillator drifts
+// over time. ensure_time_synced() re-syncs via SNTP when the configured
+// interval (CONFIG_WAVEPLUS_SNTP_RESYNC_HOURS) has elapsed.
 bool time_is_valid();
 
 // Ensures the clock is set, syncing via SNTP (CONFIG_WAVEPLUS_SNTP_SERVER)

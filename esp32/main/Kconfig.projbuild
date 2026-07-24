@@ -42,8 +42,21 @@ menu "Wave Plus Bridge Configuration"
         default "pool.ntp.org"
         help
             Used to set the clock for the reading timestamps (the API's
-            idempotency key). Only consulted when the clock is not already
-            valid (time survives deep sleep via the RTC).
+            idempotency key). The clock survives deep sleep via the RTC,
+            but the internal RC oscillator drifts over time, so SNTP is
+            also re-synced periodically (see RESYNC_HOURS below).
+
+    config WAVEPLUS_SNTP_RESYNC_HOURS
+        int "SNTP resync interval (hours)"
+        default 1
+        range 1 168
+        help
+            How often to re-sync the clock via SNTP. The ESP32-C6's
+            internal RC oscillator drifts ~1-2 min/day, so periodic
+            re-sync keeps timestamps accurate. The WiFi connection is
+            already up for the API POST, so the SNTP round-trip is
+            essentially free. Set to 0 to disable (only sync on first
+            boot when the clock is not yet valid).
 
 endmenu
 

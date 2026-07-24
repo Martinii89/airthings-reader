@@ -218,8 +218,9 @@ void Application::run() {
     return; // unreachable unless deep sleep setup failed
   }
 
-  // Timestamp as close to the read as possible: after the first successful
-  // SNTP sync the clock survives deep sleep, so this is normally exact. On
+  // Timestamp as close to the read as possible: after the first SNTP sync
+  // the clock survives deep sleep and is re-synced periodically
+  // (CONFIG_WAVEPLUS_SNTP_RESYNC_HOURS), so this is normally exact. On
   // the first boot the clock is not set yet and the timestamp is taken
   // after the SNTP sync below instead.
   char timestamp[24] = {};
