@@ -28,6 +28,9 @@ export const readings = pgTable(
     pressureHpa: real('pressure_hpa'),
     co2Ppm: real('co2_ppm'),
     vocPpb: real('voc_ppb'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.ts], name: 'readings_pkey' })],
 )
