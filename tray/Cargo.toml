@@ -11,6 +11,7 @@ authors = ["Martin"]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+tinyfiledialogs = { version = "3", default-features = false }
 ureq = { version = "3", features = ["json"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
