@@ -35,7 +35,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.85.0
+          toolchain: 1.87.0
 
       - name: Build release binary
         run: cargo build --manifest-path tray/Cargo.toml --release
