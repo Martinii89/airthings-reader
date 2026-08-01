@@ -4,12 +4,10 @@ import { desc } from 'drizzle-orm'
 
 import { getDb } from '#/db/client'
 import { readings } from '#/db/schema'
-import { apiKeyAuth } from '#/lib/auth'
 import { rowToPayload } from '#/lib/schemas'
 
 export const Route = createFileRoute('/api/readings/latest')({
   server: {
-    middleware: [apiKeyAuth],
     handlers: {
       GET: async () => {
         try {

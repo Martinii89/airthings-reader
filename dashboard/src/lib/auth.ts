@@ -1,9 +1,10 @@
 import { createMiddleware, json } from '@tanstack/react-start'
 
-// Request middleware: rejects any /api/* request whose X-API-Key header does
-// not match $WAVEPLUS_API_KEY (constant-time compare). Applied per-route via
-// `server.middleware`. The crypto import is dynamic so this module stays safe
-// to import from anywhere (the compare only runs on the server).
+// Request middleware for protected write routes: rejects any request whose
+// X-API-Key header does not match $WAVEPLUS_API_KEY (constant-time compare).
+// Applied per-route via `server.middleware`. The crypto import is dynamic so
+// this module stays safe to import from anywhere (the compare only runs on the
+// server).
 export const apiKeyAuth = createMiddleware({ type: 'request' }).server(
   async (ctx) => {
     const expected = process.env.WAVEPLUS_API_KEY

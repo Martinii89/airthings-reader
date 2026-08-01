@@ -11,7 +11,7 @@ file (see ``load_env``) via python-dotenv:
   - ``WAVEPLUS_API_URL``  base URL of the dashboard, e.g.
                            ``https://airthings.example.com`` (no trailing slash
                            for paths to join cleanly).
-  - ``WAVEPLUS_API_KEY``  the value sent as ``X-API-Key`` on every request.
+  - ``WAVEPLUS_API_KEY``  the value sent as ``X-API-Key`` on write requests.
 
 Resiliency for the writer (the systemd timer path): a POST that exhausts its
 retries is appended to ``readings.jsonl`` instead of being dropped, and a
@@ -161,7 +161,7 @@ def get_latest(cfg: ApiConfig) -> Optional[dict]:
     req = urllib.request.Request(
         f"{cfg.url}/api/readings/latest",
         method="GET",
-        headers={"X-API-Key": cfg.key, "User-Agent": _USER_AGENT},
+        headers={"User-Agent": _USER_AGENT},
     )
     try:
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
