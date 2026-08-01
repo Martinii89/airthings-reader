@@ -1,8 +1,8 @@
 """Shared data model for Airthings Wave Plus sensor readings.
 
 This module intentionally has no BLE or network dependencies so it can be
-imported by both the reader (which produces readings) and the tray (which
-only displays them) without dragging in bleak.
+imported by the reader without dragging in bleak. The native tray has its own
+wire model and no longer imports this Python package.
 """
 
 from __future__ import annotations

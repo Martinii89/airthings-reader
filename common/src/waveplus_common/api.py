@@ -2,8 +2,8 @@
 HTTP client for the Airthings dashboard API.
 
 The dashboard (TanStack Start) owns all database access behind its HTTP API;
-the reader and tray are plain clients of it. Nothing here talks to Postgres
-directly.
+the reader is a plain client of it. The native tray has its own HTTP client;
+nothing here talks to Postgres directly.
 
 Configuration is read from the environment, typically loaded from a ``.env``
 file (see ``load_env``) via python-dotenv:

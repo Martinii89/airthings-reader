@@ -159,22 +159,29 @@ journalctl --user -u waveplus.service -f    # shows compact JSON + any API/buffe
 
 ## Tray app (optional)
 
-`waveplus-tray` is a system-tray viewer that polls the dashboard API for the
-latest reading and shows it in the panel tray: icon color reflects the worst
-of CO2/radon (green/amber/red), the context menu lists every value. It never
-talks to the device itself — data collection is owned by the reader (the
-systemd timer above) — so the display survives the tray not running.
+`waveplus-tray` is a native Rust system-tray viewer that polls the dashboard API
+for the latest reading and shows it in the panel tray: icon color reflects the
+worst configured metric (green/amber/red), and the context menu lists every
+value. It never talks to the device itself — data collection is owned by the
+reader (the systemd timer above) — so the display survives the tray not
+running.
 
-The tray is a separate package (`tray/`). Install it in the same virtualenv
-where you installed `waveplus-common` (it depends on that shared package,
-not on the BLE reader):
+The tray is a separate Rust package (`tray/`). Build a release binary with
+Rust 1.85+:
 
 ```bash
 cd tray
-uv pip install -e .
+cargo build --release
+install -Dm755 target/release/waveplus-tray ~/.local/bin/waveplus-tray
 ```
 
-Run it (config is read from a `.env` file via `--env-file`):
+On Linux, no GTK or AppIndicator development packages are required. The tray
+uses the freedesktop StatusNotifierItem protocol over the session D-Bus. KDE
+supports this directly; GNOME requires its AppIndicator extension.
+
+On Windows, `cargo build --release` produces `target\release\waveplus-tray.exe`.
+
+Run the binary (config is read from a `.env` file via `--env-file`):
 
 ```bash
 waveplus-tray --env-file /path/to/.env
@@ -183,18 +190,34 @@ waveplus-tray --env-file /path/to/.env
 `WAVEPLUS_API_URL` and `WAVEPLUS_API_KEY` are required — without them the tray
 refuses to start.
 
-### Autostart on login
+### Autostart on Linux
 
-Copy `tray/autostart/waveplus-tray.desktop` to `~/.config/autostart/`, then
-edit the `Exec=` line: replace `/home/USER` with your home directory and
-point `--env-file` at your `.env`.
+Install the binary and environment file, then install the desktop entry. The
+desktop file is a template because desktop entries do not expand `$HOME`:
 
-### GNOME note
+```bash
+mkdir -p ~/.local/bin ~/.config/waveplus ~/.config/autostart
+install -Dm755 tray/target/release/waveplus-tray ~/.local/bin/waveplus-tray
+install -Dm600 /path/to/.env ~/.config/waveplus/.env
+sed "s|/home/USER|$HOME|g" tray/autostart/waveplus-tray.desktop \
+  > ~/.config/autostart/waveplus-tray.desktop
+```
 
-Fedora Workstation ships GNOME, which has no native system tray. Install
-the "AppIndicator and KStatusNotifierItem Support" extension from
-extensions.gnome.org, or use the KDE spin — otherwise the icon won't
-appear. On KDE/Sway/Hyprland it works out of the box.
+The tray starts on the next login. On GNOME, install the AppIndicator
+extension; KDE and other StatusNotifier desktops support the icon directly.
+
+### Autostart on Windows
+
+Run the included PowerShell helper after building or copying the release
+binary and `.env` file:
+
+```powershell
+.\tray\autostart\install-windows.ps1 `
+  -Binary .\tray\target\release\waveplus-tray.exe `
+  -EnvFile .\.env
+```
+
+It creates a shortcut in the current user's Startup folder.
 
 ## How it works
 
@@ -240,13 +263,13 @@ airthings-reader/
 │   └── systemd/            # user units that poll every 10 min (oneshot timer)
 │       ├── waveplus.service
 │       └── waveplus.timer
-├── tray/                  # waveplus-tray package (PySide6 system-tray viewer; pure API client)
-│   ├── pyproject.toml      # depends on waveplus-common
-│   ├── src/waveplus_tray/
-│   │   ├── __init__.py
-│   │   └── tray.py         # polls the API every 30s; no BLE
-│   └── autostart/          # copy waveplus-tray.desktop to ~/.config/autostart/
-│       └── waveplus-tray.desktop
+├── tray/                  # native Rust system-tray viewer; pure API client
+│   ├── Cargo.toml
+│   ├── Cargo.lock
+│   ├── src/main.rs         # polls the API every 30s; no BLE
+│   └── autostart/          # Linux desktop entry + Windows Startup helper
+│       ├── waveplus-tray.desktop
+│       └── install-windows.ps1
 └── esp32/                 # ESP-IDF firmware (replacement for the local reader)
 ```
 
