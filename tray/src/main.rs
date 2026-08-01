@@ -31,6 +31,7 @@ use winit::{
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const API_URL_ENV: &str = "WAVEPLUS_API_URL";
 const API_KEY_ENV: &str = "WAVEPLUS_API_KEY";
+const AUTOSTART_NAME: &str = "Airthings Wave Plus Tray";
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -332,6 +333,120 @@ fn fetch_latest(config: &Config) -> Result<Option<Reading>, Box<dyn Error + Send
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutostartAction {
+    Enable,
+    Disable,
+}
+
+#[cfg(target_os = "linux")]
+fn autostart_path() -> Result<PathBuf, Box<dyn Error>> {
+    let home = env::var_os("HOME").ok_or("HOME is not set")?;
+    Ok(PathBuf::from(home)
+        .join(".config")
+        .join("autostart")
+        .join("waveplus-tray.desktop"))
+}
+
+#[cfg(target_os = "windows")]
+fn autostart_path() -> Result<PathBuf, Box<dyn Error>> {
+    let app_data = env::var_os("APPDATA").ok_or("APPDATA is not set")?;
+    Ok(PathBuf::from(app_data)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Startup")
+        .join(format!("{AUTOSTART_NAME}.lnk")))
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
+    Ok(autostart_path()?.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Error>> {
+    let path = autostart_path()?;
+    match action {
+        AutostartAction::Disable => {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        AutostartAction::Enable => {
+            let binary = env::current_exe()?.canonicalize()?;
+            let env_file = args
+                .env_file
+                .clone()
+                .or_else(find_env_file)
+                .ok_or("could not find an env file; pass --env-file first")?
+                .canonicalize()?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let escape = |value: &Path| {
+                value
+                    .to_string_lossy()
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+            };
+            let contents = format!(
+                "[Desktop Entry]\nType=Application\nName={AUTOSTART_NAME}\nComment=Show Airthings Wave Plus sensor readings in the system tray\nExec=\"{}\" --env-file \"{}\"\nIcon=waveplus-tray\nTerminal=false\nX-GNOME-Autostart-enabled=true\nCategories=Utility;\n",
+                escape(&binary),
+                escape(&env_file),
+            );
+            std::fs::write(path, contents)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Error>> {
+    let path = autostart_path()?;
+    match action {
+        AutostartAction::Disable => {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        AutostartAction::Enable => {
+            let binary = env::current_exe()?.canonicalize()?;
+            let env_file = args
+                .env_file
+                .clone()
+                .or_else(find_env_file)
+                .ok_or("could not find an env file; pass --env-file first")?
+                .canonicalize()?;
+            let script = format!(
+                "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{shortcut}'); $shortcut.TargetPath = '{binary}'; $shortcut.Arguments = '--env-file \"{env_file}\"'; $shortcut.WorkingDirectory = '{working}'; $shortcut.Save()",
+                shortcut = path.display(),
+                binary = binary.display(),
+                env_file = env_file.display(),
+                working = binary.parent().unwrap_or(Path::new(".")).display(),
+            );
+            let status = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .status()?;
+            if !status.success() {
+                return Err("PowerShell failed to create the startup shortcut".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
+    Err("autostart is not supported on this platform".into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn set_autostart(_: AutostartAction, _: &Args) -> Result<(), Box<dyn Error>> {
+    Err("autostart is not supported on this platform".into())
+}
+
 #[cfg(not(target_os = "linux"))]
 enum UserEvent {
     Reading(Result<Option<Reading>, String>),
@@ -348,6 +463,7 @@ enum LinuxEvent {
 #[derive(Clone, Copy)]
 enum LinuxCommand {
     Refresh,
+    ToggleAutostart,
     Quit,
 }
 
@@ -357,6 +473,7 @@ struct Ui {
     header: MenuItem,
     metrics: Vec<MenuItem>,
     refresh: MenuItem,
+    autostart: MenuItem,
     quit: MenuItem,
     last_status: Status,
 }
@@ -365,6 +482,7 @@ struct Ui {
 struct App {
     ui: Option<Ui>,
     config: Arc<Config>,
+    args: Args,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -395,8 +513,10 @@ impl Ui {
         }
         menu.append(&PredefinedMenuItem::separator())?;
         let refresh = MenuItem::new("Refresh now", true, None);
+        let autostart = MenuItem::new(autostart_label(), true, None);
         let quit = MenuItem::new("Quit", true, None);
         menu.append(&refresh)?;
+        menu.append(&autostart)?;
         menu.append(&quit)?;
 
         let icon = make_icon(Status::Gray)?;
@@ -413,6 +533,7 @@ impl Ui {
             header,
             metrics,
             refresh,
+            autostart,
             quit,
             last_status: Status::Gray,
         })
@@ -462,6 +583,15 @@ impl Ui {
 }
 
 #[cfg(not(target_os = "linux"))]
+fn autostart_label() -> String {
+    match autostart_enabled() {
+        Ok(true) => "Disable start on login".to_string(),
+        Ok(false) => "Enable start on login".to_string(),
+        Err(_) => "Start on login unavailable".to_string(),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.ui.is_some() {
@@ -500,6 +630,19 @@ impl ApplicationHandler<UserEvent> for App {
                                 fetch_latest(&refresh_config).map_err(|error| error.to_string());
                             let _ = refresh_proxy.send_event(UserEvent::Reading(result));
                         });
+                    } else if event.id == *ui.autostart.id() {
+                        let action = match autostart_enabled() {
+                            Ok(true) => AutostartAction::Disable,
+                            Ok(false) => AutostartAction::Enable,
+                            Err(error) => {
+                                eprintln!("autostart unavailable: {error}");
+                                return;
+                            }
+                        };
+                        match set_autostart(action, &self.args) {
+                            Ok(()) => ui.autostart.set_text(autostart_label()),
+                            Err(error) => eprintln!("failed to update autostart: {error}"),
+                        }
                     }
                 }
             }
@@ -516,7 +659,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_desktop(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
+fn run_desktop(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
@@ -535,6 +678,7 @@ fn run_desktop(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
     let mut app = App {
         ui: None,
         config,
+        args,
         proxy,
     };
     event_loop.run_app(&mut app)?;
@@ -668,13 +812,23 @@ impl ksni::Tray for LinuxTray {
 
         items.push(ksni::MenuItem::Separator);
         items.push(command("Refresh now", LinuxCommand::Refresh, &self.sender));
+        let autostart_label = match autostart_enabled() {
+            Ok(true) => "Disable start on login",
+            Ok(false) => "Enable start on login",
+            Err(_) => "Start on login unavailable",
+        };
+        items.push(command(
+            autostart_label,
+            LinuxCommand::ToggleAutostart,
+            &self.sender,
+        ));
         items.push(command("Quit", LinuxCommand::Quit, &self.sender));
         items
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
+fn run_linux(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
     use ksni::blocking::TrayMethods;
 
     let (sender, receiver) = mpsc::channel();
@@ -717,6 +871,20 @@ fn run_linux(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
                     let _ = refresh_sender.send(LinuxEvent::Reading(result));
                 });
             }
+            LinuxEvent::Command(LinuxCommand::ToggleAutostart) => {
+                let action = match autostart_enabled() {
+                    Ok(true) => AutostartAction::Disable,
+                    Ok(false) => AutostartAction::Enable,
+                    Err(error) => {
+                        eprintln!("autostart unavailable: {error}");
+                        continue;
+                    }
+                };
+                if let Err(error) = set_autostart(action, &args) {
+                    eprintln!("failed to update autostart: {error}");
+                }
+                let _ = handle.update(|_| {});
+            }
             LinuxEvent::Command(LinuxCommand::Quit) => {
                 handle.shutdown();
                 break;
@@ -732,11 +900,11 @@ fn main() {
         let config = Arc::new(config_from_args(&args)?);
         #[cfg(target_os = "linux")]
         {
-            run_linux(config)
+            run_linux(config, args)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            run_desktop(config)
+            run_desktop(config, args)
         }
     })();
 
