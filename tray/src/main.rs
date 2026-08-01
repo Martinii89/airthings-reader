@@ -386,7 +386,7 @@ fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
 }
 
 #[cfg(target_os = "linux")]
-fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Error>> {
+fn set_autostart(action: AutostartAction) -> Result<(), Box<dyn Error>> {
     let path = autostart_path()?;
     match action {
         AutostartAction::Disable => {
@@ -396,12 +396,6 @@ fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Err
         }
         AutostartAction::Enable => {
             let binary = env::current_exe()?.canonicalize()?;
-            let env_file = args
-                .env_file
-                .clone()
-                .or_else(find_env_file)
-                .ok_or("could not find an env file; pass --env-file first")?
-                .canonicalize()?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -412,9 +406,8 @@ fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Err
                     .replace('"', "\\\"")
             };
             let contents = format!(
-                "[Desktop Entry]\nType=Application\nName={AUTOSTART_NAME}\nComment=Show Airthings Wave Plus sensor readings in the system tray\nExec=\"{}\" --env-file \"{}\"\nIcon=waveplus-tray\nTerminal=false\nX-GNOME-Autostart-enabled=true\nCategories=Utility;\n",
+                "[Desktop Entry]\nType=Application\nName={AUTOSTART_NAME}\nComment=Show Airthings Wave Plus sensor readings in the system tray\nExec=\"{}\"\nIcon=waveplus-tray\nTerminal=false\nX-GNOME-Autostart-enabled=true\nCategories=Utility;\n",
                 escape(&binary),
-                escape(&env_file),
             );
             std::fs::write(path, contents)?;
         }
@@ -423,7 +416,7 @@ fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Err
 }
 
 #[cfg(target_os = "windows")]
-fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Error>> {
+fn set_autostart(action: AutostartAction) -> Result<(), Box<dyn Error>> {
     let path = autostart_path()?;
     match action {
         AutostartAction::Disable => {
@@ -433,17 +426,10 @@ fn set_autostart(action: AutostartAction, args: &Args) -> Result<(), Box<dyn Err
         }
         AutostartAction::Enable => {
             let binary = env::current_exe()?.canonicalize()?;
-            let env_file = args
-                .env_file
-                .clone()
-                .or_else(find_env_file)
-                .ok_or("could not find an env file; pass --env-file first")?
-                .canonicalize()?;
             let script = format!(
-                "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{shortcut}'); $shortcut.TargetPath = '{binary}'; $shortcut.Arguments = '--env-file \"{env_file}\"'; $shortcut.WorkingDirectory = '{working}'; $shortcut.Save()",
+                "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{shortcut}'); $shortcut.TargetPath = '{binary}'; $shortcut.WorkingDirectory = '{working}'; $shortcut.Save()",
                 shortcut = path.display(),
                 binary = binary.display(),
-                env_file = env_file.display(),
                 working = binary.parent().unwrap_or(Path::new(".")).display(),
             );
             let status = std::process::Command::new("powershell")
@@ -463,7 +449,7 @@ fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn set_autostart(_: AutostartAction, _: &Args) -> Result<(), Box<dyn Error>> {
+fn set_autostart(_: AutostartAction) -> Result<(), Box<dyn Error>> {
     Err("autostart is not supported on this platform".into())
 }
 
@@ -678,7 +664,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 return;
                             }
                         };
-                        match set_autostart(action, &self.args) {
+                        match set_autostart(action) {
                             Ok(()) => ui.autostart.set_text(autostart_label()),
                             Err(error) => eprintln!("failed to update autostart: {error}"),
                         }
@@ -698,7 +684,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_desktop(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
+fn run_desktop(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
@@ -943,7 +929,7 @@ fn run_linux(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                 };
-                if let Err(error) = set_autostart(action, &args) {
+                if let Err(error) = set_autostart(action) {
                     eprintln!("failed to update autostart: {error}");
                 }
                 let _ = handle.update(|_| {});
