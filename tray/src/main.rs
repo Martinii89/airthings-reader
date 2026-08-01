@@ -4,7 +4,7 @@ use std::{
     env,
     error::Error,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
     thread,
     time::Duration,
 };
@@ -29,8 +29,6 @@ use winit::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
-const API_URL_ENV: &str = "WAVEPLUS_API_URL";
-const API_KEY_ENV: &str = "WAVEPLUS_API_KEY";
 const AUTOSTART_NAME: &str = "Airthings Wave Plus Tray";
 
 #[derive(Debug, Clone, Parser)]
@@ -39,23 +37,15 @@ const AUTOSTART_NAME: &str = "Airthings Wave Plus Tray";
     about = "Show the latest Airthings Wave Plus reading"
 )]
 struct Args {
-    /// Path to a .env file. If omitted, .env is searched for from the current directory upward.
-    #[arg(long)]
-    env_file: Option<PathBuf>,
-
-    /// Override WAVEPLUS_API_URL.
+    /// Set the dashboard URL without opening the configuration prompt.
     #[arg(long)]
     api_url: Option<String>,
-
-    /// Override WAVEPLUS_API_KEY.
-    #[arg(long)]
-    api_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct Config {
-    api_url: String,
-    api_key: String,
+    api_url: Arc<RwLock<Option<String>>>,
+    path: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -264,65 +254,71 @@ fn summary(reading: &Reading) -> String {
     )
 }
 
-fn load_env_file(path: &Path) -> Result<(), Box<dyn Error>> {
-    let contents = std::fs::read_to_string(path)?;
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() || env::var_os(key).is_some() {
-            continue;
-        }
-        let value = value.trim().trim_matches(['"', '\'']);
-        env::set_var(key, value);
-    }
-    Ok(())
+fn config_path() -> Result<PathBuf, Box<dyn Error>> {
+    #[cfg(target_os = "windows")]
+    let directory = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or("APPDATA is not set")?;
+
+    #[cfg(not(target_os = "windows"))]
+    let directory = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or("XDG_CONFIG_HOME or HOME is not set")?;
+
+    Ok(directory.join("waveplus").join("api-url"))
 }
 
-fn find_env_file() -> Option<PathBuf> {
-    let mut directory = env::current_dir().ok()?;
-    loop {
-        let candidate = directory.join(".env");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !directory.pop() {
-            return None;
-        }
+fn normalize_api_url(value: &str) -> Result<String, Box<dyn Error>> {
+    let value = value.trim().trim_end_matches('/');
+    if value.is_empty() {
+        return Err("dashboard URL cannot be empty".into());
     }
+    if !value.starts_with("https://") && !value.starts_with("http://") {
+        return Err("dashboard URL must start with http:// or https://".into());
+    }
+    Ok(value.to_string())
 }
 
 fn config_from_args(args: &Args) -> Result<Config, Box<dyn Error>> {
-    let env_file = args.env_file.clone().or_else(find_env_file);
-    if let Some(path) = env_file.as_deref() {
-        load_env_file(path)?;
-    }
+    let path = config_path()?;
+    let saved_url = std::fs::read_to_string(&path)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| normalize_api_url(&value))
+        .transpose()?;
     let api_url = args
         .api_url
-        .clone()
-        .or_else(|| env::var(API_URL_ENV).ok())
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(format!("set {API_URL_ENV} or pass --api-url"))?;
-    let api_key = args
-        .api_key
-        .clone()
-        .or_else(|| env::var(API_KEY_ENV).ok())
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(format!("set {API_KEY_ENV} or pass --api-key"))?;
+        .as_deref()
+        .map(normalize_api_url)
+        .transpose()?
+        .or(saved_url);
     Ok(Config {
-        api_url: api_url.trim_end_matches('/').to_string(),
-        api_key,
+        api_url: Arc::new(RwLock::new(api_url)),
+        path,
     })
 }
 
+impl Config {
+    fn api_url(&self) -> Option<String> {
+        self.api_url.read().ok().and_then(|url| url.clone())
+    }
+
+    fn set_api_url(&self, url: String) -> Result<(), Box<dyn Error>> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&self.path, format!("{url}\n"))?;
+        *self.api_url.write().map_err(|_| "config lock poisoned")? = Some(url);
+        Ok(())
+    }
+}
+
 fn fetch_latest(config: &Config) -> Result<Option<Reading>, Box<dyn Error + Send + Sync>> {
-    let response = ureq::get(&format!("{}/api/readings/latest", config.api_url))
-        .header("X-API-Key", &config.api_key)
+    let Some(api_url) = config.api_url() else {
+        return Ok(None);
+    };
+    let response = ureq::get(&format!("{api_url}/api/readings/latest"))
         .header("User-Agent", "waveplus-tray/0.2")
         .call();
 
@@ -331,6 +327,30 @@ fn fetch_latest(config: &Config) -> Result<Option<Reading>, Box<dyn Error + Send
         Err(ureq::Error::StatusCode(404)) => Ok(None),
         Err(error) => Err(Box::new(error)),
     }
+}
+
+fn configure_api_url(config: &Config) -> Result<bool, Box<dyn Error>> {
+    let current = config.api_url().unwrap_or_default();
+    let Some(value) = tinyfiledialogs::input_box(
+        "Airthings Wave Plus",
+        "Paste the dashboard URL (for example, https://example.com):",
+        &current,
+    ) else {
+        return Ok(false);
+    };
+    let url = match normalize_api_url(&value) {
+        Ok(url) => url,
+        Err(error) => {
+            tinyfiledialogs::message_box_ok(
+                "Invalid dashboard URL",
+                &error.to_string(),
+                tinyfiledialogs::MessageBoxIcon::Error,
+            );
+            return Ok(false);
+        }
+    };
+    config.set_api_url(url)?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,6 +482,7 @@ enum LinuxEvent {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 enum LinuxCommand {
+    ConfigureUrl,
     Refresh,
     ToggleAutostart,
     Quit,
@@ -472,6 +493,7 @@ struct Ui {
     tray: TrayIcon,
     header: MenuItem,
     metrics: Vec<MenuItem>,
+    configure: MenuItem,
     refresh: MenuItem,
     autostart: MenuItem,
     quit: MenuItem,
@@ -482,7 +504,6 @@ struct Ui {
 struct App {
     ui: Option<Ui>,
     config: Arc<Config>,
-    args: Args,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -490,7 +511,7 @@ struct App {
 impl Ui {
     fn new() -> Result<Self, Box<dyn Error>> {
         let menu = Menu::new();
-        let header = MenuItem::new("No readings yet", false, None);
+        let header = MenuItem::new("Configure API URL", false, None);
         menu.append(&header)?;
         menu.append(&PredefinedMenuItem::separator())?;
 
@@ -512,9 +533,11 @@ impl Ui {
             menu.append(item)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
+        let configure = MenuItem::new("Configure API URL...", true, None);
         let refresh = MenuItem::new("Refresh now", true, None);
         let autostart = MenuItem::new(autostart_label(), true, None);
         let quit = MenuItem::new("Quit", true, None);
+        menu.append(&configure)?;
         menu.append(&refresh)?;
         menu.append(&autostart)?;
         menu.append(&quit)?;
@@ -532,6 +555,7 @@ impl Ui {
             tray,
             header,
             metrics,
+            configure,
             refresh,
             autostart,
             quit,
@@ -621,6 +645,21 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(ui) = self.ui.as_mut() {
                     if event.id == *ui.quit.id() {
                         event_loop.exit();
+                    } else if event.id == *ui.configure.id() {
+                        match configure_api_url(&self.config) {
+                            Ok(true) => {
+                                ui.header.set_text("Refreshing...");
+                                let refresh_config = self.config.clone();
+                                let refresh_proxy = self.proxy.clone();
+                                thread::spawn(move || {
+                                    let result = fetch_latest(&refresh_config)
+                                        .map_err(|error| error.to_string());
+                                    let _ = refresh_proxy.send_event(UserEvent::Reading(result));
+                                });
+                            }
+                            Ok(false) => {}
+                            Err(error) => eprintln!("failed to save dashboard URL: {error}"),
+                        }
                     } else if event.id == *ui.refresh.id() {
                         ui.header.set_text("Refreshing...");
                         let refresh_config = self.config.clone();
@@ -670,15 +709,16 @@ fn run_desktop(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
     let poll_config = config.clone();
     let poll_proxy = proxy.clone();
     thread::spawn(move || loop {
-        let result = fetch_latest(&poll_config).map_err(|error| error.to_string());
-        let _ = poll_proxy.send_event(UserEvent::Reading(result));
+        if poll_config.api_url().is_some() {
+            let result = fetch_latest(&poll_config).map_err(|error| error.to_string());
+            let _ = poll_proxy.send_event(UserEvent::Reading(result));
+        }
         thread::sleep(POLL_INTERVAL);
     });
 
     let mut app = App {
         ui: None,
         config,
-        args,
         proxy,
     };
     event_loop.run_app(&mut app)?;
@@ -777,7 +817,7 @@ impl ksni::Tray for LinuxTray {
         let header = match (&self.reading, &self.error) {
             (_, Some(error)) => error.clone(),
             (Some(reading), _) => summary(reading),
-            (None, _) => "No readings yet".to_string(),
+            (None, _) => "Configure API URL".to_string(),
         };
         let mut items = vec![standard(header, false), ksni::MenuItem::Separator];
 
@@ -811,6 +851,11 @@ impl ksni::Tray for LinuxTray {
         }
 
         items.push(ksni::MenuItem::Separator);
+        items.push(command(
+            "Configure API URL...",
+            LinuxCommand::ConfigureUrl,
+            &self.sender,
+        ));
         items.push(command("Refresh now", LinuxCommand::Refresh, &self.sender));
         let autostart_label = match autostart_enabled() {
             Ok(true) => "Disable start on login",
@@ -828,7 +873,7 @@ impl ksni::Tray for LinuxTray {
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
+fn run_linux(config: Arc<Config>) -> Result<(), Box<dyn Error>> {
     use ksni::blocking::TrayMethods;
 
     let (sender, receiver) = mpsc::channel();
@@ -842,8 +887,10 @@ fn run_linux(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
     let poll_config = config.clone();
     let poll_sender = sender.clone();
     thread::spawn(move || loop {
-        let result = fetch_latest(&poll_config).map_err(|error| error.to_string());
-        let _ = poll_sender.send(LinuxEvent::Reading(result));
+        if poll_config.api_url().is_some() {
+            let result = fetch_latest(&poll_config).map_err(|error| error.to_string());
+            let _ = poll_sender.send(LinuxEvent::Reading(result));
+        }
         thread::sleep(POLL_INTERVAL);
     });
 
@@ -862,6 +909,22 @@ fn run_linux(config: Arc<Config>, args: Args) -> Result<(), Box<dyn Error>> {
                         tray.error = Some(error);
                     }
                 });
+            }
+            LinuxEvent::Command(LinuxCommand::ConfigureUrl) => {
+                match configure_api_url(&config) {
+                    Ok(true) => {
+                        let refresh_config = config.clone();
+                        let refresh_sender = sender.clone();
+                        thread::spawn(move || {
+                            let result =
+                                fetch_latest(&refresh_config).map_err(|error| error.to_string());
+                            let _ = refresh_sender.send(LinuxEvent::Reading(result));
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(error) => eprintln!("failed to save dashboard URL: {error}"),
+                }
+                let _ = handle.update(|_| {});
             }
             LinuxEvent::Command(LinuxCommand::Refresh) => {
                 let refresh_config = config.clone();
@@ -900,11 +963,11 @@ fn main() {
         let config = Arc::new(config_from_args(&args)?);
         #[cfg(target_os = "linux")]
         {
-            run_linux(config, args)
+            run_linux(config)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            run_desktop(config, args)
+            run_desktop(config)
         }
     })();
 
