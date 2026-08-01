@@ -38,7 +38,7 @@ waveplus-reader --scan                       # find device MAC (BLE must be on, 
 waveplus-reader --mac AA:BB:CC:DD:EE:FF      # one reading, pretty JSON + POSTed to the API
 waveplus-reader --mac AA:BB:CC:DD:EE:FF --compact  # same, compact JSON stdout + API POST
 waveplus-reader --replay                     # drain the local readings.jsonl buffer back to the API
-cargo run --manifest-path tray/Cargo.toml -- --env-file .env  # native tray viewer
+cargo run --manifest-path tray/Cargo.toml  # native tray viewer
 ```
 
 ## Architecture gotchas
@@ -78,8 +78,8 @@ These files ship with a **hardcoded MAC** (`F4:60:77:75:7D:E2`) and absolute
 paths to this user's home. They are templates, not runnable defaults:
 - `reader/systemd/waveplus.service` — `ExecStart=...--mac AA:BB:... --env-file .../.env`
   (reads `WAVEPLUS_API_URL`/`WAVEPLUS_API_KEY` from `.env`)
-- `tray/autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray
-  --env-file .../.env` (same `.env`)
+- `tray/autostart/waveplus-tray.desktop` — `Exec=.../waveplus-tray`
+  (the tray URL is configured from its GUI)
 
 When changing behavior here, don't bake in a different MAC; leave the
 placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
@@ -106,5 +106,6 @@ placeholder pattern (`AA:BB:CC:DD:EE:FF`) so users can substitution.
   truth* is the dashboard's `readings` table. Don't add human-readable table
   output without preserving JSON mode.
 - `WAVEPLUS_API_URL` / `WAVEPLUS_API_KEY` env vars (or a `.env` file via
-  `--env-file`) configure the API endpoint and auth; the CLI requires them to
-  persist and the tray requires them to start.
+  `--env-file`) configure the reader's API endpoint and write auth. The tray
+  only needs the public read endpoint, which is configured from its GUI and
+  persisted in the user's application config directory.

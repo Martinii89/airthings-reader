@@ -93,8 +93,8 @@ the device over BLE, prints JSON to stdout, and POSTs each reading to the
 dashboard's API; the tray polls `GET /api/readings/latest` to display the
 latest reading. There is no DB driver in the Python package.
 
-Configuration (the dashboard URL and an API key) is read from a `.env` file
-via `--env-file`, or from the real environment. Copy `reader/.env.example` to
+The reader's dashboard URL and write API key are read from a `.env` file via
+`--env-file`, or from the real environment. Copy `reader/.env.example` to
 `.env` and fill in:
 
 ```
@@ -181,24 +181,24 @@ supports this directly; GNOME requires its AppIndicator extension.
 
 On Windows, `cargo build --release` produces `target\release\waveplus-tray.exe`.
 
-Run the binary (config is read from a `.env` file via `--env-file`):
+Run the binary without any environment setup:
 
 ```bash
-waveplus-tray --env-file /path/to/.env
+waveplus-tray
 ```
 
-`WAVEPLUS_API_URL` and `WAVEPLUS_API_KEY` are required — without them the tray
-refuses to start.
+On first launch, choose `Configure API URL...` from the tray menu and paste the
+dashboard URL. The URL is stored in the user's application config directory;
+the tray reads the public latest-reading endpoint and does not need an API key.
 
 ### Autostart on Linux
 
-Install the binary and environment file, then install the desktop entry. The
-desktop file is a template because desktop entries do not expand `$HOME`:
+Install the binary, then install the desktop entry. The desktop file is a
+template because desktop entries do not expand `$HOME`:
 
 ```bash
-mkdir -p ~/.local/bin ~/.config/waveplus ~/.config/autostart
+mkdir -p ~/.local/bin ~/.config/autostart
 install -Dm755 tray/target/release/waveplus-tray ~/.local/bin/waveplus-tray
-install -Dm600 /path/to/.env ~/.config/waveplus/.env
 sed "s|/home/USER|$HOME|g" tray/autostart/waveplus-tray.desktop \
   > ~/.config/autostart/waveplus-tray.desktop
 ```
@@ -209,12 +209,11 @@ extension; KDE and other StatusNotifier desktops support the icon directly.
 ### Autostart on Windows
 
 Run the included PowerShell helper after building or copying the release
-binary and `.env` file:
+binary:
 
 ```powershell
 .\tray\autostart\install-windows.ps1 `
-  -Binary .\tray\target\release\waveplus-tray.exe `
-  -EnvFile .\.env
+  -Binary .\tray\target\release\waveplus-tray.exe
 ```
 
 It creates a shortcut in the current user's Startup folder.
