@@ -219,10 +219,9 @@ void Application::run() {
   }
 
   // Timestamp as close to the read as possible: after the first SNTP sync
-  // the clock survives deep sleep and is re-synced periodically
-  // (CONFIG_WAVEPLUS_SNTP_RESYNC_HOURS), so this is normally exact. On
-  // the first boot the clock is not set yet and the timestamp is taken
-  // after the SNTP sync below instead.
+  // the clock survives deep sleep and is re-synced on every cycle, so this
+  // is normally exact. On the first boot the clock is not set yet and the
+  // timestamp is taken after the SNTP sync below instead.
   char timestamp[24] = {};
   bool have_timestamp = platform::format_utc_now(timestamp, sizeof(timestamp));
 
@@ -241,8 +240,7 @@ void Application::run() {
   } else if (!build_api_url(api_url, sizeof(api_url))) {
     ESP_LOGE(TAG, "CONFIG_WAVEPLUS_API_URL too long");
   } else {
-    if (!have_timestamp &&
-        platform::ensure_time_synced(SNTP_SYNC_TIMEOUT_MS)) {
+    if (platform::ensure_time_synced(SNTP_SYNC_TIMEOUT_MS)) {
       have_timestamp = platform::format_utc_now(timestamp, sizeof(timestamp));
     }
     if (have_timestamp &&
