@@ -146,7 +146,7 @@ fn metric_bands(reading: &Reading) -> [Option<Band>; 6] {
             reading.temperature_c,
             &[
                 (Some(18.0), Band::Low),
-                (Some(25.0), Band::Good),
+                (Some(30.0), Band::Good),
                 (None, Band::High),
             ],
         ),

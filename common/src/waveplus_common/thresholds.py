@@ -73,7 +73,7 @@ THRESHOLDS: dict[str, MetricThresholds] = {
         field="temperature_c",
         bands=(
             Band(18, "low"),
-            Band(25, "good"),
+            Band(30, "good"),
             Band(None, "high"),
         ),
         unit="C",

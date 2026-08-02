@@ -42,7 +42,7 @@ export const THRESHOLDS: Record<string, MetricThresholds> = {
     key: 'temperature_c',
     bands: [
       { max: 18, label: 'low' },
-      { max: 25, label: 'good' },
+      { max: 30, label: 'good' },
       { max: null, label: 'high' },
     ],
   },
