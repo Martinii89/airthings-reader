@@ -72,7 +72,7 @@ impl Status {
     fn color(self) -> [u8; 4] {
         match self {
             Self::Green => [46, 125, 50, 255],
-            Self::Amber => [239, 108, 0, 255],
+            Self::Amber => [255, 235, 59, 255],
             Self::Red => [198, 40, 40, 255],
             Self::Gray => [158, 158, 158, 255],
         }
