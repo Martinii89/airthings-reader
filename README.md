@@ -216,7 +216,9 @@ binary:
   -Binary .\tray\target\release\waveplus-tray.exe
 ```
 
-It creates a shortcut in the current user's Startup folder.
+It registers the binary in the current user's `Run` registry key, so Windows
+starts it automatically when that user logs in. The tray menu can also enable
+or disable this registration.
 
 ## How it works
 

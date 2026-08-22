@@ -369,20 +369,54 @@ fn autostart_path() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 #[cfg(target_os = "windows")]
-fn autostart_path() -> Result<PathBuf, Box<dyn Error>> {
-    let app_data = env::var_os("APPDATA").ok_or("APPDATA is not set")?;
-    Ok(PathBuf::from(app_data)
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs")
-        .join("Startup")
-        .join(format!("{AUTOSTART_NAME}.lnk")))
+fn windows_run_key() -> winreg::RegKey {
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    winreg::RegKey::predef(HKEY_CURRENT_USER)
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "windows")]
+fn windows_autostart_command() -> Result<Option<String>, Box<dyn Error>> {
+    let key = windows_run_key().open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    match key {
+        Ok(key) => match key.get_value(AUTOSTART_NAME) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn registered_binary(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = command
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(command);
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
     Ok(autostart_path()?.is_file())
+}
+
+#[cfg(target_os = "windows")]
+fn autostart_enabled() -> Result<bool, Box<dyn Error>> {
+    let Some(command) = windows_autostart_command()? else {
+        return Ok(false);
+    };
+    let Some(registered) = registered_binary(&command) else {
+        return Ok(false);
+    };
+    Ok(registered == env::current_exe()?.canonicalize()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -417,27 +451,29 @@ fn set_autostart(action: AutostartAction) -> Result<(), Box<dyn Error>> {
 
 #[cfg(target_os = "windows")]
 fn set_autostart(action: AutostartAction) -> Result<(), Box<dyn Error>> {
-    let path = autostart_path()?;
+    use winreg::enums::KEY_WRITE;
+
     match action {
         AutostartAction::Disable => {
-            if path.exists() {
-                std::fs::remove_file(path)?;
+            let key = windows_run_key().open_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                KEY_WRITE,
+            );
+            match key {
+                Ok(key) => match key.delete_value(AUTOSTART_NAME) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
         AutostartAction::Enable => {
             let binary = env::current_exe()?.canonicalize()?;
-            let script = format!(
-                "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{shortcut}'); $shortcut.TargetPath = '{binary}'; $shortcut.WorkingDirectory = '{working}'; $shortcut.Save()",
-                shortcut = path.display(),
-                binary = binary.display(),
-                working = binary.parent().unwrap_or(Path::new(".")).display(),
-            );
-            let status = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .status()?;
-            if !status.success() {
-                return Err("PowerShell failed to create the startup shortcut".into());
-            }
+            let (key, _) = windows_run_key()
+                .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+            key.set_value(AUTOSTART_NAME, &format!(r#""{}""#, binary.display()))?;
         }
     }
     Ok(())
