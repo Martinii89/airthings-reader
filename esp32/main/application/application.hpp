@@ -17,7 +17,8 @@ private:
   platform::ReadingBuffer buffer_;
 
   // BLE phase: scan, connect, read the current-values characteristic,
-  // decode, disconnect. Runs with WiFi off (shared radio).
+  // decode, disconnect. Runs with WiFi off; the caller deinitializes NimBLE
+  // before starting WiFi (shared radio).
   bool read_sensor(sensor::Reading &out);
 
   // Re-POSTs buffered readings oldest-first until the buffer is empty or a

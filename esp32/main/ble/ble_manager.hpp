@@ -28,6 +28,7 @@ class BleManager {
 public:
   static BleManager &instance();
   void init();
+  esp_err_t deinit();
   int wait_for_sync();
 
   ble::Device *
@@ -35,8 +36,8 @@ public:
               TickType_t timeout);
 
 private:
-  EventGroupHandle_t ble_events_;
-  uint8_t own_addr_type_;
+  EventGroupHandle_t ble_events_{};
+  uint8_t own_addr_type_{};
 
   std::function<bool(const ble::Advertisement &)> active_device_predicate_;
   std::unique_ptr<ble::Device> found_device_;

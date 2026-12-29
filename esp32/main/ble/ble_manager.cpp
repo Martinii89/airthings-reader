@@ -44,6 +44,30 @@ void ble::BleManager::init() {
   nimble_port_freertos_init(host_task);
 }
 
+esp_err_t ble::BleManager::deinit() {
+  int rc = nimble_port_stop();
+  if (rc != 0) {
+    ESP_LOGW(TAG, "nimble_port_stop failed: %d", rc);
+    return ESP_FAIL;
+  }
+
+  esp_err_t err = nimble_port_deinit();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
+    return err;
+  }
+
+  active_device_predicate_ = nullptr;
+  found_device_.reset();
+  devices_.clear();
+  if (ble_events_) {
+    vEventGroupDelete(ble_events_);
+    ble_events_ = nullptr;
+  }
+  ESP_LOGI(TAG, "BLE host and controller stopped");
+  return ESP_OK;
+}
+
 int ble::BleManager::wait_for_sync() {
   auto bits = xEventGroupWaitBits(ble_events_, BLE_READY, pdFALSE, pdFALSE,
                                   pdTICKS_TO_MS(1000));

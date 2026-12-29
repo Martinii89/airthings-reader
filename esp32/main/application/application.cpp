@@ -25,7 +25,8 @@ const auto current_values_char_uuid =
 constexpr int BLE_SCAN_TIMEOUT_MS = 15'000;
 constexpr int BLE_OP_TIMEOUT_MS = 10'000;
 constexpr int WIFI_CONNECT_TIMEOUT_MS = 20'000;
-constexpr int SNTP_SYNC_TIMEOUT_MS = 10'000;
+// lwIP waits 15 seconds for each response; allow a retry before giving up.
+constexpr int SNTP_SYNC_TIMEOUT_MS = 35'000;
 
 // Survives deep sleep (RTC memory). Observability only -- the deep-sleep
 // cycle itself is the retry mechanism, so there is no restart escalation.
@@ -212,7 +213,12 @@ void Application::run() {
   }
 
   sensor::Reading reading{};
-  if (!read_sensor(reading)) {
+  const bool sensor_ok = read_sensor(reading);
+  esp_err_t ble_err = ble_.deinit();
+  if (ble_err != ESP_OK) {
+    ESP_LOGW(TAG, "BLE teardown failed: %s", esp_err_to_name(ble_err));
+  }
+  if (!sensor_ok) {
     record_failure("BLE read");
     sleep_until_next_cycle();
     return; // unreachable unless deep sleep setup failed
@@ -230,6 +236,19 @@ void Application::run() {
   bool posted = false;
   char api_url[192];
 
+  auto serialize_reading = [&]() {
+    have_json =
+        have_timestamp &&
+        sensor::reading_to_json(json, sizeof(json), reading, timestamp) > 0;
+    if (have_timestamp && !have_json) {
+      ESP_LOGE(TAG, "failed to serialize reading");
+    }
+  };
+
+  // Preserve a reading with a valid RTC timestamp even if WiFi never connects.
+  // A later successful SNTP sync refreshes both the timestamp and JSON below.
+  serialize_reading();
+
   wifi_.start();
   wifi_.connect(CONFIG_ESP_WIFI_SSID, CONFIG_ESP_WIFI_PASSWORD);
   if (!wifi_.wait_until_connected(WIFI_CONNECT_TIMEOUT_MS)) {
@@ -242,10 +261,9 @@ void Application::run() {
   } else {
     if (platform::ensure_time_synced(SNTP_SYNC_TIMEOUT_MS)) {
       have_timestamp = platform::format_utc_now(timestamp, sizeof(timestamp));
+      serialize_reading();
     }
-    if (have_timestamp &&
-        sensor::reading_to_json(json, sizeof(json), reading, timestamp) > 0) {
-      have_json = true;
+    if (have_json) {
       ESP_LOGI(TAG, "POST %s", json);
       posted = http_.post_json(api_url, CONFIG_WAVEPLUS_API_KEY, json);
       if (posted) {
@@ -262,7 +280,7 @@ void Application::run() {
   } else {
     if (have_json) {
       buffer_.store(json);
-    } else {
+    } else if (!have_timestamp) {
       ESP_LOGW(TAG, "dropping reading (no timestamp to buffer it with)");
     }
     record_failure("upload");

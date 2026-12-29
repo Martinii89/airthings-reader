@@ -93,8 +93,11 @@ void wifi::WifiManager::connect(std::string_view ssid,
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
   ESP_ERROR_CHECK(esp_wifi_start());
+  // Avoid missing short-lived UDP responses while WiFi is active. Deep sleep
+  // still provides the main power saving between measurement cycles.
+  ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
-  ESP_LOGI(TAG, "wifi_init_sta finished.");
+  ESP_LOGI(TAG, "wifi_init_sta finished (power save disabled).");
 }
 bool wifi::WifiManager::wait_until_connected(int timeout_ms) {
   /* Waiting until either the connection is established (WIFI_CONNECTED_BIT) or

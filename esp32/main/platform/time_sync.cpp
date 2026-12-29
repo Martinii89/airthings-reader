@@ -19,6 +19,7 @@ bool platform::time_is_valid() { return time(nullptr) >= kMinValidTime; }
 
 bool platform::ensure_time_synced(int timeout_ms) {
   bool time_was_valid = time_is_valid();
+  ESP_LOGI(TAG, "syncing with SNTP server %s", CONFIG_WAVEPLUS_SNTP_SERVER);
 
   esp_sntp_config_t config =
       ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_WAVEPLUS_SNTP_SERVER);
